@@ -258,6 +258,128 @@ exit 0"#;
     Ok(SearchResults { files, match_count, truncated })
 }
 
+// ── Replace in Files ────────────────────────────────────────────────────────
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaceOutcome {
+    /// Files that were rewritten.
+    files: usize,
+    replacements: usize,
+    /// Files left alone, with the reason.
+    skipped: Vec<SkippedFile>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedFile {
+    path: String,
+    reason: String,
+}
+
+/// `text` with every match of `re` replaced, line by line as the search
+/// matches, and how many were replaced. In regex mode `$1` and `${name}` in
+/// the replacement stand for capture groups; otherwise it is literal.
+fn replace_in_text(text: &str, re: &regex::Regex, with: &str, expand: bool) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut count = 0;
+    for piece in text.split_inclusive('\n') {
+        // Line endings are never part of a match, so they survive as they are.
+        let line = piece.strip_suffix('\n').unwrap_or(piece);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let mut last = 0;
+        for caps in re.captures_iter(line) {
+            let m = caps.get(0).expect("group 0 always exists");
+            if m.is_empty() {
+                continue;
+            }
+            out.push_str(&line[last..m.start()]);
+            if expand {
+                caps.expand(with, &mut out);
+            } else {
+                out.push_str(with);
+            }
+            last = m.end();
+            count += 1;
+        }
+        out.push_str(&line[last..]);
+        out.push_str(&piece[line.len()..]);
+    }
+    (out, count)
+}
+
+/// Replace every match of `query` in the given files (the files a search
+/// just listed, under `root`). Each file keeps its encoding and line
+/// endings; a file that cannot be read as text, or written, is skipped and
+/// reported rather than stopping the rest.
+#[tauri::command]
+pub async fn project_replace(
+    root: String,
+    paths: Vec<String>,
+    query: String,
+    replacement: String,
+    case_sensitive: bool,
+    regex: bool,
+) -> Result<ReplaceOutcome, String> {
+    if query.is_empty() {
+        return Err("Nothing to search for".into());
+    }
+    let pattern = if regex { query.clone() } else { regex::escape(&query) };
+    let re = regex::RegexBuilder::new(&pattern)
+        .case_insensitive(!case_sensitive)
+        .build()
+        .map_err(|e| format!("Invalid regular expression: {e}"))?;
+    let prefix = format!("{}/", root.trim_end_matches('/'));
+
+    let mut outcome = ReplaceOutcome { files: 0, replacements: 0, skipped: Vec::new() };
+    for path in paths {
+        let mut skip = |reason: String| outcome.skipped.push(SkippedFile { path: path.clone(), reason });
+        if !path.starts_with(&prefix) || path.split('/').any(|part| part == "..") {
+            skip("not inside the open folder".into());
+            continue;
+        }
+        let bytes = match remote::read_any(path.clone()).await {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                skip(e);
+                continue;
+            }
+        };
+        if bytes.len() as u64 > MAX_SEARCH_FILE_BYTES {
+            skip("too large".into());
+            continue;
+        }
+        // The search never lists binary files; make sure one is never rewritten.
+        if bytes.iter().take(8192).any(|&b| b == 0) {
+            skip("not a text file".into());
+            continue;
+        }
+        let (text, encoding, bom) = match crate::encoding::decode_bytes(&bytes) {
+            Ok(decoded) => decoded,
+            Err(e) => {
+                skip(e);
+                continue;
+            }
+        };
+        let (changed, count) = replace_in_text(&text, &re, &replacement, regex);
+        if count == 0 || changed == text {
+            continue;
+        }
+        let written = match crate::encoding::encode_text(&changed, &encoding, bom) {
+            Ok(data) => remote::write_any(path.clone(), data).await,
+            Err(e) => Err(e),
+        };
+        match written {
+            Ok(()) => {
+                outcome.files += 1;
+                outcome.replacements += count;
+            }
+            Err(e) => skip(e),
+        }
+    }
+    Ok(outcome)
+}
+
 // ── File management from the tree ───────────────────────────────────────────
 
 fn check_name(path: &str) -> Result<(), String> {
@@ -565,6 +687,69 @@ mod tests {
 
     fn wait<F: std::future::Future>(f: F) -> F::Output {
         tauri::async_runtime::block_on(f)
+    }
+
+    #[test]
+    fn replaces_line_by_line() {
+        let re = |p: &str| regex::Regex::new(p).unwrap();
+        // Literal: `$1` in the replacement is just text; CRLF and the missing
+        // final newline survive.
+        assert_eq!(
+            replace_in_text("a.b a.b\r\naxb\nlast a.b", &re(&regex::escape("a.b")), "$1!", false),
+            ("$1! $1!\r\naxb\nlast $1!".to_string(), 3)
+        );
+        // Regex: groups expand; a match never swallows a line ending.
+        assert_eq!(
+            replace_in_text("foo(1)\nfoo(22)\n", &re(r"foo\((\d+)\)"), "bar[$1]", true),
+            ("bar[1]\nbar[22]\n".to_string(), 2)
+        );
+        assert_eq!(replace_in_text("a  \n\n  b\n", &re(r"\s+"), "_", true), ("a_\n\n_b\n".to_string(), 2));
+        // Empty matches are not replaced (the search does not count them either).
+        assert_eq!(replace_in_text("abc\n", &re("x*"), "-", true), ("abc\n".to_string(), 0));
+        assert_eq!(replace_in_text("", &re("a"), "b", true), (String::new(), 0));
+    }
+
+    #[test]
+    fn replaces_across_files() {
+        let dir = std::env::temp_dir().join(format!("neopad-replace-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        let root = fs::canonicalize(&dir).unwrap().to_string_lossy().into_owned();
+        let p = |name: &str| format!("{root}/{name}");
+        fs::write(p("a.txt"), "old Old\r\nkeep\r\n").unwrap();
+        fs::write(p("sub/b.txt"), "nothing here\n").unwrap();
+        // Windows-1252: "café old"
+        fs::write(p("latin.txt"), b"caf\xe9 old\n").unwrap();
+        fs::write(p("binary.bin"), b"old\0old").unwrap();
+        let outside = format!("{root}-outside.txt");
+        fs::write(&outside, "old\n").unwrap();
+
+        let run = |query: &str, with: &str, case: bool, regex: bool| {
+            let paths = vec![p("a.txt"), p("sub/b.txt"), p("latin.txt"), p("binary.bin"), p("gone.txt"), outside.clone()];
+            wait(project_replace(root.clone(), paths, query.into(), with.into(), case, regex)).unwrap()
+        };
+        let got = run("old", "new", true, false);
+        assert_eq!((got.files, got.replacements), (2, 2));
+        assert_eq!(fs::read_to_string(p("a.txt")).unwrap(), "new Old\r\nkeep\r\n");
+        assert_eq!(fs::read(p("latin.txt")).unwrap(), b"caf\xe9 new\n");
+        assert_eq!(fs::read(p("binary.bin")).unwrap(), b"old\0old");
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "old\n");
+        let skipped: Vec<&str> = got.skipped.iter().map(|s| s.path.rsplit('/').next().unwrap()).collect();
+        assert_eq!(skipped.len(), 3, "{:?}", got.skipped);
+        assert!(skipped.contains(&"binary.bin") && skipped.contains(&"gone.txt"));
+
+        // Case-insensitive regex with a group.
+        let got = run(r"(n|o)(ew|ld)\b", "<$2>", false, true);
+        assert_eq!((got.files, got.replacements), (2, 3));
+        assert_eq!(fs::read_to_string(p("a.txt")).unwrap(), "<ew> <ld>\r\nkeep\r\n");
+        // A character the file's encoding cannot hold: left untouched, reported.
+        let got = run("caf", "日本", true, false);
+        assert_eq!(got.files, 0);
+        assert!(got.skipped.iter().any(|s| s.path.ends_with("latin.txt")));
+        assert_eq!(fs::read(p("latin.txt")).unwrap(), b"caf\xe9 <ew>\n");
+        assert!(wait(project_replace(root.clone(), vec![], "(".into(), "".into(), true, true)).is_err());
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_file(&outside);
     }
 
     #[test]

@@ -15,7 +15,8 @@ import { trackSave } from '../file/disk-watch';
 import { isDocxTab } from '../file/file-ops';
 import { isNeoFile } from '../crypto/crypto-manager';
 import { detectLanguage } from '../editor/languages';
-import { dirStatus, fileStatus, onGitChange, refreshGit } from '../git/git';
+import { dirStatus, fileStatus, getBranch, onGitChange, refreshGit } from '../git/git';
+import { renderGitPanel, updateGitPanel } from '../git/panel';
 import { promptText, showContextMenu, type MenuItem } from '../utils/dialogs';
 import { connectRemote, showOpenRemoteDialog } from '../remote/remote';
 import { log } from '../utils/logger';
@@ -62,7 +63,7 @@ interface SearchResults {
   truncated: boolean;
 }
 
-type View = 'files' | 'search';
+type View = 'files' | 'search' | 'git';
 
 let sidebarEl: HTMLElement;
 let handleEl: HTMLElement;
@@ -180,10 +181,14 @@ function renderTree(): void {
           row.appendChild(badge);
         }
       }
+      row.dataset.path = entry.path;
+      if (entry.isDir) row.dataset.dir = '1';
       row.addEventListener('click', () => {
+        if (suppressClick) return;
         if (entry.isDir) void toggleDir(entry.path);
         else void openProjectFile(entry.path);
       });
+      row.addEventListener('pointerdown', (e) => beginDrag(e, entry));
       row.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -327,6 +332,99 @@ async function deleteEntry(root: string, entry: DirEntry): Promise<void> {
   await afterChange();
 }
 
+// ── Drag and drop ───────────────────────────────────────────────────────────
+
+const DRAG_THRESHOLD_PX = 5;
+/** Set for the click that ends a drag, so it does not also open the file. */
+let suppressClick = false;
+
+/** The folder a drop at this point would move `entry` into, if that is a real move. */
+function dropTarget(x: number, y: number, entry: DirEntry, root: string): string | null {
+  const el = document.elementFromPoint(x, y);
+  if (!el || !treeEl?.contains(el)) return null;
+  const row = el.closest<HTMLElement>('.tree-row');
+  // On a folder: into it. On a file: beside it. On the empty part: the top.
+  const dir = row?.dataset.path ? (row.dataset.dir ? row.dataset.path : parentDir(row.dataset.path)) : root;
+  if (dir === parentDir(entry.path)) return null;
+  if (dir === entry.path || dir.startsWith(`${entry.path}/`)) return null;
+  return dir;
+}
+
+function markDropTarget(dir: string | null, root: string): void {
+  treeEl?.classList.toggle('drop-target', dir === root);
+  for (const [path, row] of rows) row.classList.toggle('drop-target', path === dir);
+}
+
+async function moveEntry(entry: DirEntry, dir: string, root: string): Promise<void> {
+  const into = dir === root ? `the top of ${getProjectName()}` : `"${dir.split('/').pop()}"`;
+  if (!confirm(`Move "${entry.name}" into ${into}?`)) return;
+  const to = joinPath(dir, entry.name);
+  try {
+    await invoke('project_rename', { from: entry.path, to });
+  } catch (err) {
+    alert(errorText(err));
+    return;
+  }
+  await followRename(entry.path, to);
+  const state = getProjectState();
+  if (dir !== root && !state.expanded.includes(dir)) {
+    state.expanded.push(dir);
+    saveProjectState();
+  }
+  listings.delete(entry.path);
+  await afterChange();
+}
+
+function beginDrag(e: PointerEvent, entry: DirEntry): void {
+  const root = getProjectRoot();
+  if (e.button !== 0 || !root) return;
+  const startX = e.clientX;
+  const startY = e.clientY;
+  let ghost: HTMLElement | null = null;
+  let target: string | null = null;
+
+  const move = (ev: PointerEvent): void => {
+    if (!ghost) {
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD_PX) return;
+      ghost = document.createElement('div');
+      ghost.className = 'tree-drag-ghost';
+      ghost.textContent = entry.name;
+      document.body.appendChild(ghost);
+      document.body.classList.add('tree-dragging');
+    }
+    ghost.style.left = `${ev.clientX + 12}px`;
+    ghost.style.top = `${ev.clientY + 8}px`;
+    target = dropTarget(ev.clientX, ev.clientY, entry, root);
+    markDropTarget(target, root);
+  };
+  const finish = (drop: boolean): void => {
+    window.removeEventListener('pointermove', move, true);
+    window.removeEventListener('pointerup', up, true);
+    window.removeEventListener('pointercancel', cancel, true);
+    window.removeEventListener('keydown', key, true);
+    if (!ghost) return; // a plain click
+    ghost.remove();
+    document.body.classList.remove('tree-dragging');
+    markDropTarget(null, root);
+    suppressClick = true;
+    setTimeout(() => (suppressClick = false), 0);
+    if (drop && target && getProjectRoot() === root) void moveEntry(entry, target, root);
+  };
+  const up = (): void => finish(true);
+  const cancel = (): void => finish(false);
+  const key = (ev: KeyboardEvent): void => {
+    if (ev.key === 'Escape' && ghost) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      finish(false);
+    }
+  };
+  window.addEventListener('pointermove', move, true);
+  window.addEventListener('pointerup', up, true);
+  window.addEventListener('pointercancel', cancel, true);
+  window.addEventListener('keydown', key, true);
+}
+
 function entryMenu(root: string, entry: DirEntry): (MenuItem | null)[] {
   const dir = entry.isDir ? entry.path : parentDir(entry.path);
   const items: (MenuItem | null)[] = [
@@ -374,6 +472,9 @@ function markActiveFile(): void {
 
 const search = {
   query: '',
+  replacement: '',
+  /** What the last replace did; shown until the next search is typed. */
+  notice: '',
   caseSensitive: false,
   regex: false,
   results: null as SearchResults | null,
@@ -417,6 +518,63 @@ async function runSearch(): Promise<void> {
   renderResults();
 }
 
+/**
+ * Replace every match in the given files (some or all of the results).
+ * Files are rewritten on disk; open tabs pick the change up like any other
+ * outside change, and tabs with unsaved edits are left out.
+ */
+async function replaceIn(files: FileMatches[], all: boolean): Promise<void> {
+  const root = getProjectRoot();
+  if (!root || !search.query || files.length === 0 || search.busy) return;
+  const unsaved = new Set(getTabs().filter((t) => t.isDirty && t.filePath).map((t) => t.filePath!));
+  const paths = files.map((f) => f.path).filter((p) => !unsaved.has(p));
+  const left = files.length - paths.length;
+  const leftNote = left ? `${left} file${left === 1 ? ' has' : 's have'} unsaved changes and will be left alone` : '';
+  if (paths.length === 0) {
+    alert(`Nothing replaced: ${leftNote}. Save or close ${left === 1 ? 'it' : 'them'} first.`);
+    return;
+  }
+  const where = paths.length === 1 ? `"${paths[0].split('/').pop()}"` : `${paths.length} files`;
+  const partial = all && search.results?.truncated ? '\n\nOnly the files listed are changed; there are more matches than the search shows.' : '';
+  const ok = confirm(
+    `Replace "${search.query}" with "${search.replacement}" in ${where}?\n\nThe files are changed on disk straight away.${leftNote ? `\n\n${leftNote[0].toUpperCase()}${leftNote.slice(1)}.` : ''}${partial}`,
+  );
+  if (!ok) return;
+  search.busy = true;
+  renderResults();
+  try {
+    const done = await invoke<{ files: number; replacements: number; skipped: { path: string; reason: string }[] }>(
+      'project_replace',
+      {
+        root,
+        paths,
+        query: search.query,
+        replacement: search.replacement,
+        caseSensitive: search.caseSensitive,
+        regex: search.regex,
+      },
+    );
+    search.notice = `Replaced ${done.replacements} in ${done.files} file${done.files === 1 ? '' : 's'}`;
+    if (done.skipped.length) {
+      search.notice += `; ${done.skipped.length} skipped (${done.skipped[0].path.split('/').pop()}: ${done.skipped[0].reason})`;
+      log.warn('replace: skipped', JSON.stringify(done.skipped));
+    }
+    if (left) search.notice += `; ${left} with unsaved changes left alone`;
+  } catch (err) {
+    search.notice = '';
+    search.error = errorText(err);
+    search.busy = false;
+    renderResults();
+    return;
+  }
+  search.busy = false;
+  const notice = search.notice;
+  await runSearch();
+  search.notice = notice;
+  renderResults();
+  void refreshGit();
+}
+
 function scheduleSearch(): void {
   if (searchTimer) clearTimeout(searchTimer);
   searchTimer = setTimeout(() => void runSearch(), SEARCH_DEBOUNCE_MS);
@@ -426,6 +584,12 @@ function renderResults(): void {
   if (!resultsEl) return;
   resultsEl.replaceChildren();
 
+  if (search.notice) {
+    const notice = document.createElement('div');
+    notice.className = 'search-status search-notice';
+    notice.textContent = search.notice;
+    resultsEl.appendChild(notice);
+  }
   const status = document.createElement('div');
   status.className = 'search-status';
   const results = search.results;
@@ -464,7 +628,16 @@ function renderResults(): void {
     const count = document.createElement('span');
     count.className = 'search-file-count';
     count.textContent = String(file.matches.length);
-    head.append(twist, name, dir, count);
+    const swap = document.createElement('button');
+    swap.type = 'button';
+    swap.className = 'search-file-replace';
+    swap.textContent = '⇄';
+    swap.title = 'Replace in this file';
+    swap.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void replaceIn([file], false);
+    });
+    head.append(twist, name, dir, swap, count);
     head.addEventListener('click', () => {
       if (collapsed) search.collapsed.delete(file.path);
       else search.collapsed.add(file.path);
@@ -532,8 +705,11 @@ function renderSidebar(): void {
   if (root) {
     header.append(
       iconButton('Files', 'Show the file tree', () => setView('files'), view === 'files'),
-      iconButton('Search', 'Find in Files (⇧⌘F)', () => setView('search'), view === 'search'),
+      iconButton('Search', 'Find and Replace in Files (⇧⌘F)', () => setView('search'), view === 'search'),
     );
+    if (getBranch() !== null) {
+      header.appendChild(iconButton('Git', 'Source Control (⌃⇧G)', () => setView('git'), view === 'git'));
+    }
   }
   if (root && view === 'files') {
     header.appendChild(iconButton('+', 'New file in this folder', () => void createIn(root, false)));
@@ -581,6 +757,11 @@ function renderSidebar(): void {
     return;
   }
 
+  if (view === 'git') {
+    renderGitPanel(bodyEl, root, () => void refreshTree());
+    return;
+  }
+
   const form = document.createElement('div');
   form.className = 'search-form';
   const input = document.createElement('input');
@@ -591,6 +772,7 @@ function renderSidebar(): void {
   input.value = search.query;
   input.addEventListener('input', () => {
     search.query = input.value;
+    search.notice = '';
     scheduleSearch();
   });
   input.addEventListener('keydown', (e) => {
@@ -609,9 +791,24 @@ function renderSidebar(): void {
     option('Aa', 'Match case', 'caseSensitive'),
     option('.*', 'Regular expression', 'regex'),
   );
+  const replaceForm = document.createElement('div');
+  replaceForm.className = 'search-form replace-form';
+  const replaceInput = document.createElement('input');
+  replaceInput.type = 'text';
+  replaceInput.placeholder = 'Replace with…';
+  replaceInput.spellcheck = false;
+  replaceInput.value = search.replacement;
+  replaceInput.addEventListener('input', () => {
+    search.replacement = replaceInput.value;
+  });
+  const replaceAll = iconButton('Replace All', 'Replace every match in the files listed', () => {
+    void replaceIn(search.results?.files ?? [], true);
+  });
+  replaceAll.classList.add('replace-all');
+  replaceForm.append(replaceInput, replaceAll);
   resultsEl = document.createElement('div');
   resultsEl.className = 'search-results';
-  bodyEl.append(form, resultsEl);
+  bodyEl.append(form, replaceForm, resultsEl);
   renderResults();
 }
 
@@ -631,6 +828,19 @@ export function toggleSidebar(): void {
   const state = getProjectState();
   state.sidebarVisible = !state.sidebarVisible;
   saveProjectState();
+  renderSidebar();
+}
+
+/** Show the sidebar's Git view (if the open folder is a repository). */
+export function showGitView(): void {
+  if (getBranch() === null) {
+    alert(getProjectRoot() ? 'The open folder is not a Git repository.' : 'Open a folder that is a Git repository first.');
+    return;
+  }
+  const state = getProjectState();
+  state.sidebarVisible = true;
+  saveProjectState();
+  view = 'git';
   renderSidebar();
 }
 
@@ -683,12 +893,23 @@ export function initSidebar(): void {
     search.results = null;
     search.error = '';
     searchSeq++;
-    if (!getProjectRoot()) view = 'files';
+    if (!getProjectRoot() || view === 'git') view = 'files';
     renderSidebar();
   });
   onTabsChange(markActiveFile);
+  let hadGit = getBranch() !== null;
   onGitChange(() => {
-    if (getProjectState().sidebarVisible && view === 'files') renderTree();
+    const hasGit = getBranch() !== null;
+    if (hasGit !== hadGit) {
+      // The Git button comes or goes with the repository.
+      hadGit = hasGit;
+      if (!hasGit && view === 'git') view = 'files';
+      renderSidebar();
+      return;
+    }
+    if (!getProjectState().sidebarVisible) return;
+    if (view === 'files') renderTree();
+    else if (view === 'git') updateGitPanel();
   });
 
   const refresh = (): void => {

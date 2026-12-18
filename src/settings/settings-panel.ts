@@ -66,6 +66,16 @@ export function openSettings(): void {
     </div>
 
     <div class="settings-section">
+      <label>Auto Save</label>
+      <select id="setting-auto-save">
+        <option value="off" ${settings.autoSave === 'off' ? 'selected' : ''}>Off</option>
+        <option value="afterDelay" ${settings.autoSave === 'afterDelay' ? 'selected' : ''}>After I stop typing</option>
+        <option value="onFocusChange" ${settings.autoSave === 'onFocusChange' ? 'selected' : ''}>When I switch tab or app</option>
+      </select>
+      <p class="settings-hint">Saves files that already have a name. Unsaved text in any tab is kept between launches either way.</p>
+    </div>
+
+    <div class="settings-section">
       <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
         <input type="checkbox" id="setting-restore-window" ${settings.restoreWindowPosition ? 'checked' : ''} style="width: auto; margin: 0;" />
         Restore window position and size on startup
@@ -186,6 +196,10 @@ export function openSettings(): void {
       btn.classList.add('active');
       settingsStore.update({ tabSize: parseInt(btn.getAttribute('data-tab')!, 10) });
     });
+  });
+
+  panel.querySelector('#setting-auto-save')!.addEventListener('change', (e) => {
+    settingsStore.update({ autoSave: (e.target as HTMLSelectElement).value as 'off' | 'afterDelay' | 'onFocusChange' });
   });
 
   panel.querySelector('#setting-insert-spaces')!.addEventListener('change', (e) => {

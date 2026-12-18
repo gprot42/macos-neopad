@@ -16,7 +16,17 @@ export type FileStatus = 'M' | 'A' | 'D' | 'R' | 'U' | 'C';
 interface GitStatus {
   branch: string;
   head: string;
-  files: { path: string; status: FileStatus }[];
+  files: Change[];
+}
+
+export interface Change {
+  /** Absolute path or `ssh://` URL; ends in `/` for an untracked folder. */
+  path: string;
+  status: FileStatus;
+  /** Has changes the next commit will include. */
+  staged: boolean;
+  /** Has changes the next commit will not include. */
+  unstaged: boolean;
 }
 
 const LOCAL_INTERVAL_MS = 5000;
@@ -46,6 +56,11 @@ export function getBranch(): string | null {
 /** Identifies the last commit; changes on commit, checkout or pull. */
 export function getHead(): string | null {
   return status ? status.head : null;
+}
+
+/** Every changed file in the repository of the open folder. */
+export function getChanges(): Change[] {
+  return status?.files ?? [];
 }
 
 export function fileStatus(path: string): FileStatus | null {

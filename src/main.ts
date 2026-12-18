@@ -16,7 +16,7 @@ import { toggleEncodingPicker } from './file/encoding-picker';
 import { initDiskWatch } from './file/disk-watch';
 import { initSplitView, toggleSplit, closeSplit, syncSplit, getFocusedTab, getFocusedEditor, isSideFocused } from './editor/split-view';
 import { pickFolder, restoreProject } from './project/project';
-import { initSidebar, toggleSidebar, showFindInFiles, closeFolder } from './project/sidebar';
+import { initSidebar, toggleSidebar, showFindInFiles, showGitView, closeFolder } from './project/sidebar';
 import { initQuickOpen, openQuickOpen } from './project/quick-open';
 import { showOpenRemoteDialog } from './remote/remote';
 import { showPortsDialog } from './remote/ports';
@@ -40,7 +40,9 @@ import { scheduleLint, clearLint } from './markdown/lint';
 import { registerContentAssist, initImageDrop } from './markdown/content-assist';
 import { registerPasteWithFormatting } from './editor/paste-formatting';
 import { initTerminal, toggleTerminal } from './terminal/terminal-panel';
-import { restoreSession, startSessionAutoSave } from './file/session-recovery';
+import { restoreSession, startSessionAutoSave, takePendingReopens } from './file/session-recovery';
+import { initAutoSave } from './file/auto-save';
+import { openCommandPalette, setCommandSource, type Command } from './commands/palette';
 import { restoreWindowPosition, startWindowPositionTracking } from './file/window-state';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
@@ -201,6 +203,8 @@ if (!restored) {
   setEditorModel(initialTab.model);
 }
 editor.focus();
+// Files whose text was left out of the safety copy: read them again.
+for (const path of takePendingReopens()) void openFileByPath(path);
 
 // Start auto-saving session state
 startSessionAutoSave();
@@ -217,6 +221,7 @@ void restoreProject();
 void initPlugins().then(() => initSync());
 initGit();
 initGitGutter();
+initAutoSave();
 onGitChange(() => updateStatusBar());
 
 // Restore window position first (await so tracking doesn't race with restore),
@@ -457,6 +462,12 @@ function showAboutDialog(version: string) {
     case 'close_folder':
       closeFolder();
       break;
+    case 'command_palette':
+      openCommandPalette();
+      break;
+    case 'source_control':
+      showGitView();
+      break;
     case 'go_to_file':
       openQuickOpen();
       break;
@@ -541,6 +552,61 @@ function showAboutDialog(version: string) {
       break;
   }
 };
+
+// The command palette: every menu command, plus a few that have no menu item.
+const menuCommands: [title: string, action: string, shortcut?: string][] = [
+  ['File: New Tab', 'new_tab', '⌘N'],
+  ['File: Open…', 'open_file', '⌘O'],
+  ['File: Open URL…', 'open_url', '⇧⌘U'],
+  ['File: Open Folder…', 'open_folder', '⌥⌘O'],
+  ['File: Open Remote Folder (SSH)…', 'open_remote', '⌥⇧⌘O'],
+  ['File: Close Folder', 'close_folder'],
+  ['File: Go to File…', 'go_to_file', '⌘T'],
+  ['File: Reopen Closed Tab', 'reopen_closed', '⇧⌘T'],
+  ['File: Save', 'save', '⌘S'],
+  ['File: Save As…', 'save_as', '⇧⌘S'],
+  ['File: Close Tab', 'close_tab', '⌘W'],
+  ['File: Close All', 'close_all', '⇧⌘W'],
+  ['File: Print…', 'print', '⌘P'],
+  ['File: Export to HTML…', 'export_html', '⇧⌘E'],
+  ['File: Export to PDF…', 'export_pdf'],
+  ['Edit: Find…', 'find', '⌘F'],
+  ['Edit: Replace…', 'replace', '⌘H'],
+  ['Edit: Find and Replace in Files…', 'find_in_files', '⇧⌘F'],
+  ['Edit: Insert Table…', 'insert_table', '⌥⌘T'],
+  ['View: Toggle Files Sidebar', 'toggle_files', '⇧⌘B'],
+  ['View: Toggle Preview', 'toggle_preview', '⇧⌘V'],
+  ['View: Toggle Outline', 'toggle_outline', '⇧⌘O'],
+  ['View: Toggle Terminal', 'toggle_terminal', '⌃`'],
+  ['View: Split Editor', 'split_editor', '⌘\\'],
+  ['View: Language…', 'select_language'],
+  ['View: Wrap at 70 Columns', 'wrap_70'],
+  ['View: Wrap at 72 Columns', 'wrap_72'],
+  ['View: Wrap at 80 Columns', 'wrap_80'],
+  ['View: Word Wrap Off', 'wrap_off'],
+  ['Git: Source Control', 'source_control', '⌃⇧G'],
+  ['Git: Show Changes to This File', 'show_changes', '⌥⌘D'],
+  ['Remote: Forward Port…', 'forward_port'],
+  ['NeoPad: Settings…', 'settings', '⌘,'],
+  ['NeoPad: Plugins…', 'plugins', '⇧⌘X'],
+];
+setCommandSource((): Command[] => {
+  const menu = (window as any).__menuAction as (action: string) => void;
+  const autoSave = settingsStore.get().autoSave;
+  const setAutoSave = (value: 'off' | 'afterDelay' | 'onFocusChange') => () => settingsStore.update({ autoSave: value });
+  const themes: [string, string][] = [['Light', 'light'], ['Dark', 'dark'], ['Tokyo Night', 'tokyo-night'], ['Mariana', 'mariana']];
+  return [
+    ...menuCommands.map(([title, action, shortcut]) => ({ title, shortcut, run: () => menu(action) })),
+    { title: 'Settings: Auto Save Off', run: setAutoSave('off'), hidden: () => autoSave === 'off' },
+    { title: 'Settings: Auto Save After I Stop Typing', run: setAutoSave('afterDelay'), hidden: () => autoSave === 'afterDelay' },
+    { title: 'Settings: Auto Save When I Switch Tab or App', run: setAutoSave('onFocusChange'), hidden: () => autoSave === 'onFocusChange' },
+    ...themes.map(([name, id]) => ({
+      title: `Theme: ${name}`,
+      run: () => settingsStore.update({ theme: id }),
+      hidden: () => settingsStore.get().theme === id,
+    })),
+  ];
+});
 
 // Window title update
 onTabsChange(() => {

@@ -21,6 +21,10 @@ pub struct FileStatus {
     path: String,
     /// `M` modified, `A` added, `D` deleted, `R` renamed, `U` untracked, `C` conflict.
     status: char,
+    /// Has changes that the next commit will include.
+    staged: bool,
+    /// Has changes that the next commit will not include.
+    unstaged: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -117,7 +121,12 @@ fn parse_status(out: &[u8], head: &str, to_path: impl Fn(&str) -> String) -> Git
             ('D', _) | (_, 'D') => 'D',
             _ => 'M',
         };
-        files.push(FileStatus { path: to_path(path), status });
+        files.push(FileStatus {
+            path: to_path(path),
+            status,
+            staged: status != 'C' && x != ' ' && x != '?',
+            unstaged: status == 'C' || y != ' ',
+        });
     }
     GitStatus { branch, head: head.to_string(), files }
 }
@@ -221,6 +230,183 @@ git show "HEAD:./$2" 2>/dev/null"#;
     .await
 }
 
+// ── Actions ─────────────────────────────────────────────────────────────────
+//
+// The only things here that change a repository, each a fixed git command
+// started by an explicit click: stage, unstage, discard, commit, switch
+// branch, new branch.
+
+/// The message git gave, without the noise around it.
+fn git_error(output: &str) -> String {
+    let lines: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != "Aborting" && !l.starts_with("hint:"))
+        .collect();
+    if lines.is_empty() {
+        return "Git could not do that".into();
+    }
+    lines
+        .join(" ")
+        .trim_start_matches("error: ")
+        .trim_start_matches("fatal: ")
+        .to_string()
+}
+
+/// Run git in `root` (a local folder or `ssh://` URL), giving its output or
+/// its error message.
+fn git_in(root: &str, args: &[&str]) -> Result<String, String> {
+    if remote::is_remote(root) {
+        let r = remote::parse(root)?;
+        // Exit status and output come back together, so git's own message
+        // survives whatever else the connection prints.
+        const SCRIPT: &str = r#"cd -- "$1" 2>/dev/null || { printf '1\nNo such folder'; exit 0; }
+shift
+out=$(GIT_TERMINAL_PROMPT=0 git -c core.quotePath=false "$@" 2>&1)
+printf '%s\n%s' "$?" "$out""#;
+        let mut all = vec![r.path.as_str()];
+        all.extend_from_slice(args);
+        let out = r.run(SCRIPT, &all, None)?;
+        let out = String::from_utf8_lossy(&out);
+        let (code, text) = out.split_once('\n').unwrap_or((out.as_ref(), ""));
+        return if code == "0" { Ok(text.to_string()) } else { Err(git_error(text)) };
+    }
+    let git = local_git().ok_or("Git is not installed on this Mac")?;
+    let out = Command::new(git)
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "core.quotePath=false"])
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Cannot run git: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        let mut text = String::from_utf8_lossy(&out.stderr).into_owned();
+        if text.trim().is_empty() {
+            text = String::from_utf8_lossy(&out.stdout).into_owned();
+        }
+        Err(git_error(&text))
+    }
+}
+
+/// Paths as git wants them: on the machine itself, never an `ssh://` URL.
+fn git_paths(paths: &[String]) -> Result<Vec<String>, String> {
+    if paths.is_empty() {
+        return Err("No files given".into());
+    }
+    paths
+        .iter()
+        .map(|p| {
+            let p = if remote::is_remote(p) { remote::parse(p)?.path } else { p.clone() };
+            Ok(p.trim_end_matches('/').to_string())
+        })
+        .collect()
+}
+
+fn with_paths<'a>(args: &[&'a str], paths: &'a [String]) -> Vec<&'a str> {
+    let mut all = args.to_vec();
+    all.push("--");
+    all.extend(paths.iter().map(String::as_str));
+    all
+}
+
+fn branch_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    let bad = name.is_empty()
+        || name.starts_with('-')
+        || name.chars().any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
+        || name.contains("..");
+    if bad {
+        return Err("That is not a usable branch name".into());
+    }
+    Ok(name)
+}
+
+/// Include these files' changes in the next commit.
+#[tauri::command]
+pub async fn git_stage(root: String, paths: Vec<String>) -> Result<(), String> {
+    remote::blocking(move || {
+        let paths = git_paths(&paths)?;
+        git_in(&root, &with_paths(&["add", "-A"], &paths)).map(|_| ())
+    })
+    .await
+}
+
+/// Take these files' changes back out of the next commit (the files
+/// themselves are not touched).
+#[tauri::command]
+pub async fn git_unstage(root: String, paths: Vec<String>) -> Result<(), String> {
+    remote::blocking(move || {
+        let paths = git_paths(&paths)?;
+        // Before the first commit there is no HEAD to reset to.
+        let args: &[&str] = if git_in(&root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok() {
+            &["reset", "-q", "HEAD"]
+        } else {
+            &["rm", "-r", "-q", "--cached"]
+        };
+        git_in(&root, &with_paths(args, &paths)).map(|_| ())
+    })
+    .await
+}
+
+/// Throw away the changes to these tracked files: back to the last commit.
+/// Cannot be undone; the frontend asks first.
+#[tauri::command]
+pub async fn git_discard(root: String, paths: Vec<String>) -> Result<(), String> {
+    remote::blocking(move || {
+        let paths = git_paths(&paths)?;
+        git_in(&root, &with_paths(&["checkout", "-q", "HEAD"], &paths)).map(|_| ())
+    })
+    .await
+}
+
+/// Commit what is staged; with `all`, stage every change first.
+#[tauri::command]
+pub async fn git_commit(root: String, message: String, all: bool) -> Result<(), String> {
+    remote::blocking(move || {
+        let message = message.trim();
+        if message.is_empty() {
+            return Err("Enter a commit message".into());
+        }
+        if all {
+            git_in(&root, &["add", "-A"])?;
+        }
+        git_in(&root, &["commit", "-q", "-m", message]).map(|_| ())
+    })
+    .await
+}
+
+/// Local branch names.
+#[tauri::command]
+pub async fn git_branches(root: String) -> Result<Vec<String>, String> {
+    remote::blocking(move || {
+        let out = git_in(&root, &["for-each-ref", "--format=%(refname:short)", "refs/heads"])?;
+        Ok(out.lines().map(str::to_string).filter(|l| !l.is_empty()).collect())
+    })
+    .await
+}
+
+/// Switch to a branch, or with `create` make it first. Git refuses if that
+/// would overwrite uncommitted changes.
+#[tauri::command]
+pub async fn git_switch(root: String, branch: String, create: bool) -> Result<(), String> {
+    remote::blocking(move || {
+        let name = branch_name(&branch)?;
+        if create {
+            git_in(&root, &["checkout", "-q", "-b", name]).map(|_| ())
+        } else {
+            // Only ever a local branch: never a file of the same name.
+            git_in(&root, &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")])
+                .map_err(|_| format!("There is no branch called {name}"))?;
+            git_in(&root, &["checkout", "-q", name, "--"]).map(|_| ())
+        }
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +428,20 @@ mod tests {
                 ("/repo/gone.txt", 'D'),
                 ("/repo/clash.txt", 'C'),
                 ("/repo/both.txt", 'M'),
+            ]
+        );
+        let flags: Vec<(bool, bool)> = s.files.iter().map(|f| (f.staged, f.unstaged)).collect();
+        assert_eq!(
+            flags,
+            [
+                (false, true),  // " M"
+                (true, false),  // "M "
+                (false, true),  // "??"
+                (true, false),  // "A "
+                (true, false),  // "R "
+                (false, true),  // " D"
+                (false, true),  // "UU"
+                (true, true),   // "MM"
             ]
         );
         assert_eq!(parse_status(b"## HEAD (no branch)\0", "0123456789", |p| p.into()).branch, "detached at 0123456");
@@ -292,7 +492,73 @@ mod tests {
         assert_eq!(head("sub/a.txt").as_deref(), Some("one\ntwo\n"));
         assert_eq!(head("sub/new.txt"), None);
         assert_eq!(head("nope/x.txt"), None);
+
+        actions(&root, &root);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn wait<F: std::future::Future>(f: F) -> F::Output {
+        tauri::async_runtime::block_on(f)
+    }
+
+    /// Stage, unstage, discard, commit and branches, in a repository at
+    /// `root` (as the frontend names it) that has `sub/a.txt` modified and
+    /// `sub/new.txt` untracked. `top` is how status reports the same place.
+    fn actions(root: &str, top: &str) {
+        let state = || -> Vec<(String, char, bool, bool)> {
+            wait(git_status(root.to_string()))
+                .unwrap()
+                .unwrap()
+                .files
+                .into_iter()
+                .map(|f| (f.path[top.len()..].to_string(), f.status, f.staged, f.unstaged))
+                .collect()
+        };
+        let a = format!("{top}/sub/a.txt");
+        let new = format!("{top}/sub/new.txt");
+        let r = || root.to_string();
+        // Identity for the commits, in the repository's own config.
+        git_in(root, &["config", "user.name", "t"]).unwrap();
+        git_in(root, &["config", "user.email", "t@example.invalid"]).unwrap();
+        git_in(root, &["config", "commit.gpgsign", "false"]).unwrap();
+
+        wait(git_stage(r(), vec![a.clone(), new.clone()])).unwrap();
+        assert_eq!(state(), [("/sub/a.txt".into(), 'M', true, false), ("/sub/new.txt".into(), 'A', true, false)]);
+        wait(git_unstage(r(), vec![new.clone()])).unwrap();
+        assert_eq!(state()[1], ("/sub/new.txt".into(), 'U', false, true));
+
+        // Commit what is staged: a.txt only.
+        assert!(wait(git_commit(r(), "  ".into(), false)).is_err());
+        wait(git_commit(r(), "second: it's a.txt".into(), false)).unwrap();
+        assert_eq!(state(), [("/sub/new.txt".into(), 'U', false, true)]);
+        assert!(wait(git_commit(r(), "nothing staged".into(), false)).is_err());
+
+        // A new branch, a commit of everything there, and back.
+        assert_eq!(wait(git_branches(r())).unwrap(), ["trunk"]);
+        wait(git_switch(r(), "feature/x".into(), true)).unwrap();
+        wait(git_commit(r(), "third".into(), true)).unwrap();
+        assert!(state().is_empty());
+        assert_eq!(wait(git_branches(r())).unwrap(), ["feature/x", "trunk"]);
+        wait(git_switch(r(), "trunk".into(), false)).unwrap();
+        assert_eq!(wait(git_status(r())).unwrap().unwrap().branch, "trunk");
+        assert!(state().is_empty()); // new.txt belongs to the other branch
+        for bad in ["-b", "no such", "nope", "a..b", ""] {
+            assert!(wait(git_switch(r(), bad.into(), false)).is_err(), "{bad:?}");
+        }
+        assert!(wait(git_switch(r(), "trunk".into(), true)).unwrap_err().contains("already exists"));
+
+        // Discard puts a changed and a deleted file back.
+        let b = format!("{top}/b.txt");
+        wait(git_stage(r(), vec![b.clone()])).unwrap(); // nothing to stage is not an error
+        let before = wait(git_head_file(a.clone())).unwrap().unwrap();
+        assert_eq!(before, "one\n2\n");
+        // (Written through git so the same code runs over SSH.)
+        git_in(root, &["rm", "-q", "--", "b.txt"]).unwrap();
+        assert_eq!(state(), [("/b.txt".into(), 'D', true, false)]);
+        wait(git_discard(r(), vec![b.clone()])).unwrap();
+        assert!(state().is_empty());
+        assert!(wait(git_discard(r(), vec![format!("{top}/no-such-file")])).is_err());
+        assert!(wait(git_stage(r(), vec![])).is_err());
     }
 
     /// Needs an SSH server reaching this machine; see remote.rs (run with
@@ -322,7 +588,10 @@ mod tests {
         let root = format!("{url}/git over ssh");
         let status = |root: String| tauri::async_runtime::block_on(git_status(root)).unwrap();
         g(&["init", "-q", "-b", "trunk"]);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("it's.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("sub/a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "bee\n").unwrap();
         g(&["add", "."]);
         g(&["commit", "-q", "-m", "first"]);
         std::fs::write(dir.join("it's.txt"), "one\n2\n").unwrap();
@@ -340,6 +609,13 @@ mod tests {
         assert_eq!(head("it's.txt").as_deref(), Some("one\ntwo\n"));
         assert_eq!(head("new.txt"), None);
         assert_eq!(head("no/such.txt"), None);
+
+        // The same actions as the local test, run on the host.
+        std::fs::remove_file(dir.join("new.txt")).unwrap();
+        g(&["checkout", "-q", "HEAD", "--", "it's.txt"]);
+        std::fs::write(dir.join("sub/a.txt"), "one\n2\n").unwrap();
+        std::fs::write(dir.join("sub/new.txt"), "n\n").unwrap();
+        actions(&root, &top);
         let _ = std::fs::remove_dir_all(&dir);
         // A folder that is not a repository, and a host that is not there.
         assert_eq!(status(format!("{url}/sub")), None);

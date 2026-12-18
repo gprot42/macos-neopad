@@ -8,6 +8,8 @@ export interface Settings {
   tabSize: number;
   /** Insert spaces instead of a tab character when indenting */
   insertSpaces: boolean;
+  /** Save files on their own: after a pause in typing, or on switching away. */
+  autoSave: 'off' | 'afterDelay' | 'onFocusChange';
   restoreWindowPosition: boolean;
   /** Keep the window above other apps' windows (View → Stay on Top) */
   stayOnTop: boolean;
@@ -39,6 +41,7 @@ const defaults: Settings = {
   wordWrapColumn: 80,
   tabSize: 2,
   insertSpaces: true,
+  autoSave: 'off',
   restoreWindowPosition: true,
   stayOnTop: false,
   autoLockEnabled: false,

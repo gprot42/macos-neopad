@@ -66,6 +66,11 @@ pub(crate) fn decode_bytes(bytes: &[u8]) -> Result<(String, String, bool), Strin
     Ok((d.text, d.encoding, d.bom))
 }
 
+/// Encode text the way `decode_bytes` found it.
+pub(crate) fn encode_text(text: &str, encoding: &str, bom: bool) -> Result<Vec<u8>, String> {
+    encode(text, encoding, bom)
+}
+
 fn encode(text: &str, label: &str, bom: bool) -> Result<Vec<u8>, String> {
     let encoding = lookup(label)?;
     let mut out = Vec::with_capacity(text.len() + 3);

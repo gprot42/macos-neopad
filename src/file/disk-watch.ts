@@ -233,6 +233,11 @@ export async function trackSave<T>(tab: Tab, write: () => Promise<T>): Promise<T
  * Call before overwriting a tab's file. Looks at the disk once more and, if
  * the file changed underneath unsaved edits, asks whether to overwrite it.
  */
+/** Whether the tab's file changed or vanished underneath unsaved edits. */
+export function hasDiskConflict(tab: Tab): boolean {
+  return !!watches.get(tab.id)?.conflict;
+}
+
 export async function confirmOverwrite(tab: Tab): Promise<boolean> {
   if (!tab.filePath) return true;
   await check([tab]);

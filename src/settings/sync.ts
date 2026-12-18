@@ -32,6 +32,7 @@ const SYNCED_KEYS = [
   'wordWrapColumn',
   'tabSize',
   'insertSpaces',
+  'autoSave',
   'autoLockEnabled',
   'autoLockTimeoutMins',
   'terminalEnabled',

@@ -1,9 +1,17 @@
 # NeoPad Version
 
 ## Current Version
-0.0.6
+0.0.7
 
 ## Changelog
+
+#### 0.0.7 (2026-12-18)
+- **Replace in Files**: the Find in Files sidebar (⇧⌘F) has a *Replace with…* field. *Replace All* changes every match in the files listed, and the ⇄ button on a file changes just that file. It asks first, keeps each file's encoding and line endings, leaves files with unsaved edits alone, and in regular-expression mode `$1` stands for a capture group
+- **Command Palette** (View → Command Palette…, ⇧⌘P): every command in one list, filtered as you type, with its shortcut shown. **Toggle Preview moved from ⇧⌘P to ⇧⌘V** to make room
+- **Git actions** (View → Source Control (Git), ⌃⇧G, or the Git button in the sidebar): stage and unstage files, commit (what is staged, or everything if nothing is), discard a file's changes, switch branch and create a branch. Discarding and deleting ask first. Works in remote folders
+- **Drag and drop in the file tree**: drag a file or folder onto another folder (or the empty part of the tree) to move it, after a confirmation; open tabs follow. Esc cancels
+- **Auto Save** (Settings → Auto Save): off, after you stop typing, or when you switch tab or app. Only files that already have a name are saved; encrypted files, Word documents and files that changed on disk underneath your edits are left for you
+- The safety copy of unsaved text (restored on the next launch) is now written within a second of a change, and no longer silently stops when many large files are open: it then keeps the unsaved text and reopens saved files from disk, and warns if even that does not fit
 
 #### 0.0.6 (2026-12-18)
 - **File management in the tree**: right-click a file or folder for New File, New Folder, Rename, Copy Path, Reveal in Finder and Move to Trash; right-click the empty part of the tree, or use the + button, to create at the top of the folder. Works in remote folders too (there a delete is permanent, and says so first). Renaming a file or folder moves its open tabs with it; nothing is ever overwritten

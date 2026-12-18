@@ -133,6 +133,9 @@ src/
     gutter.ts                # Change markers beside lines that differ from the last commit
     diff.ts                  # Line diff (Myers) behind the change markers
     diff-view.ts             # Show Changes: last commit beside the current text
+    panel.ts                 # Git view of the sidebar: stage, commit, discard, branches
+  commands/
+    palette.ts               # Command palette (the command list itself is in main.ts)
     quick-open.ts            # Go to File palette
   markdown/
     preview.ts               # Live Markdown preview pane

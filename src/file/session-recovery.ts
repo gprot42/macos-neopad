@@ -5,7 +5,7 @@ import { lockManager } from '../crypto/lock-manager';
 import { log } from '../utils/logger';
 
 const STORAGE_KEY = 'neopad-session';
-const SAVE_INTERVAL_MS = 2000;
+const SAVE_INTERVAL_MS = 1000;
 
 interface SavedTab {
   id: string;
@@ -18,6 +18,8 @@ interface SavedTab {
   bom?: boolean;
   /** True when the tab belongs to an encrypted .neo file */
   isEncrypted?: boolean;
+  /** Content left out to save room: nothing unsaved, so reopen the file. */
+  fromDisk?: boolean;
 }
 
 interface SavedSession {
@@ -29,7 +31,11 @@ interface SavedSession {
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 const watchedModels = new WeakSet<import('monaco-editor').editor.ITextModel>();
 
-function serializeSession(): SavedSession {
+/**
+ * `slim` leaves out the text of tabs with nothing unsaved (it is in their
+ * files), for when everything together does not fit in the storage.
+ */
+function serializeSession(slim = false): SavedSession {
   const tabs = getTabs();
   const activeId = getActiveId();
   const activeIdx = tabs.findIndex((t) => t.id === activeId);
@@ -37,6 +43,9 @@ function serializeSession(): SavedSession {
   return {
     tabs: tabs.map((t) => {
       const encrypted = t.filePath ? isNeoFile(t.filePath) : false;
+      if (slim && !encrypted && t.filePath && !t.isDirty) {
+        return { id: t.id, title: t.title, filePath: t.filePath, language: t.language, content: '', isDirty: false, fromDisk: true };
+      }
       return {
         id: t.id,
         title: t.title,
@@ -55,13 +64,36 @@ function serializeSession(): SavedSession {
   };
 }
 
+let warnedFull = false;
+
 function saveSession(): void {
   try {
-    const session = serializeSession();
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeSession()));
+    return;
   } catch {
-    // Storage full or unavailable
+    // Too much open text for the storage: fall through.
   }
+  try {
+    // Unsaved text is what must not be lost; saved files can be read again.
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeSession(true)));
+  } catch (err) {
+    log.error('session: could not save:', err instanceof Error ? err.message : String(err));
+    if (!warnedFull) {
+      warnedFull = true;
+      alert(
+        'NeoPad cannot keep a safety copy of your unsaved changes: there is too much unsaved text open.\n\nSave your files so nothing is lost if NeoPad quits.',
+      );
+    }
+  }
+}
+
+let pendingReopens: string[] = [];
+
+/** Files of the last session whose text was not kept: open them again. */
+export function takePendingReopens(): string[] {
+  const paths = pendingReopens;
+  pendingReopens = [];
+  return paths;
 }
 
 function scheduleSave(): void {
@@ -89,6 +121,10 @@ export function restoreSession(): boolean {
     for (const saved of session.tabs) {
       // Only restore tabs that had content or a file path
       if (!saved.content && !saved.filePath) continue;
+      if (saved.fromDisk && saved.filePath) {
+        pendingReopens.push(saved.filePath);
+        continue;
+      }
 
       const tab = addTab(saved.filePath, saved.content, saved.language);
       if (saved.encoding) {

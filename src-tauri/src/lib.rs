@@ -227,7 +227,14 @@ pub fn run() {
             project::project_delete,
             project::project_reveal,
             git::git_status,
-            git::git_head_file
+            git::git_head_file,
+            git::git_stage,
+            git::git_unstage,
+            git::git_discard,
+            git::git_commit,
+            git::git_branches,
+            git::git_switch,
+            project::project_replace
         ])
         .setup(|app| {
             // Register file type handlers with macOS on every launch
@@ -364,8 +371,14 @@ pub fn run() {
                 .accelerator("CmdOrCtrl+Q")
                 .build(handle)?;
 
-            let toggle_preview = MenuItemBuilder::with_id("toggle_preview", "Toggle Preview")
+            let command_palette = MenuItemBuilder::with_id("command_palette", "Command Palette...")
                 .accelerator("CmdOrCtrl+Shift+P")
+                .build(handle)?;
+            let source_control = MenuItemBuilder::with_id("source_control", "Source Control (Git)")
+                .accelerator("Ctrl+Shift+G")
+                .build(handle)?;
+            let toggle_preview = MenuItemBuilder::with_id("toggle_preview", "Toggle Preview")
+                .accelerator("CmdOrCtrl+Shift+V")
                 .build(handle)?;
             let toggle_outline = MenuItemBuilder::with_id("toggle_outline", "Toggle Outline")
                 .accelerator("CmdOrCtrl+Shift+O")
@@ -449,7 +462,10 @@ pub fn run() {
 
             // === View menu: pane toggles ===
             let view_menu = SubmenuBuilder::new(handle, "View")
+                .item(&command_palette)
+                .separator()
                 .item(&toggle_files)
+                .item(&source_control)
                 .item(&toggle_preview)
                 .item(&toggle_outline)
                 .item(&split_editor)
