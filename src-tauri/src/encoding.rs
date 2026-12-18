@@ -5,8 +5,6 @@
 //! The encoding travels with the tab and is used again when saving, so a
 //! Latin-1 or UTF-16 file is written back the way it was found.
 
-use std::fs;
-
 use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, UTF_8};
 use serde::Serialize;
 
@@ -62,6 +60,12 @@ fn decode(bytes: &[u8], forced: Option<&str>) -> Result<DecodedText, String> {
     })
 }
 
+/// Decode downloaded bytes, detecting the encoding: text, encoding name, BOM.
+pub(crate) fn decode_bytes(bytes: &[u8]) -> Result<(String, String, bool), String> {
+    let d = decode(bytes, None)?;
+    Ok((d.text, d.encoding, d.bom))
+}
+
 fn encode(text: &str, label: &str, bom: bool) -> Result<Vec<u8>, String> {
     let encoding = lookup(label)?;
     let mut out = Vec::with_capacity(text.len() + 3);
@@ -99,7 +103,7 @@ fn encode(text: &str, label: &str, bom: bool) -> Result<Vec<u8>, String> {
 /// Read a text file, detecting its encoding unless one is given.
 #[tauri::command]
 pub async fn read_text_file(path: String, encoding: Option<String>) -> Result<DecodedText, String> {
-    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    let bytes = crate::remote::read_any(path).await?;
     decode(&bytes, encoding.as_deref())
 }
 
@@ -113,7 +117,7 @@ pub async fn write_text_file(
     bom: bool,
 ) -> Result<(), String> {
     let bytes = encode(&text, &encoding, bom)?;
-    fs::write(&path, bytes).map_err(|e| e.to_string())
+    crate::remote::write_any(path, bytes).await
 }
 
 #[cfg(test)]

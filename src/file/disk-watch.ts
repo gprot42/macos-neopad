@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getTabs, getActiveTab, markClean, markDirty, onTabsChange, type Tab } from '../tabs/tab-store';
 import { getEditor } from '../editor/editor-manager';
 import { lockManager } from '../crypto/lock-manager';
+import { isRemotePath } from '../remote/paths';
 import { log } from '../utils/logger';
 
 /**
@@ -17,12 +18,18 @@ import { log } from '../utils/logger';
  * Detection is a poll of mtime + size rather than an FS watcher: it survives
  * editors that save by rename and works on network volumes, and stat-ing a
  * handful of files every couple of seconds costs nothing.
+ *
+ * Files on other machines (ssh:// paths) are watched the same way, less
+ * often, and separately, so a slow or unreachable host never holds up the
+ * local files. While a host cannot be reached its files are left alone.
  */
 
 const POLL_INTERVAL_MS = 2000;
 /** Polls a file must be missing for before it counts as deleted (git checkout
  *  and some editors remove a file and write it back a moment later). */
 const MISSING_POLLS = 2;
+/** Remote files are looked at every this many polls (and on window focus). */
+const REMOTE_EVERY = 5;
 
 interface DiskStat {
   mtimeMs: number;
@@ -48,7 +55,9 @@ type Reader = (tab: Tab) => Promise<string>;
 const watches = new Map<string, Watch>();
 const saving = new Set<string>();
 let reader: Reader | null = null;
-let checking = false;
+type Kind = 'local' | 'remote';
+const checking: Record<Kind, boolean> = { local: false, remote: false };
+let polls = 0;
 let warned = false;
 
 function watchFor(tab: Tab): Watch {
@@ -175,21 +184,24 @@ async function check(tabs: Tab[]): Promise<void> {
   for (let i = 0; i < targets.length; i++) {
     const { tab, w, gen } = targets[i];
     if (w.gen !== gen || watches.get(tab.id) !== w || saving.has(tab.id)) continue;
-    await reconcile(tab, w, gen, stats[i] ?? null);
+    const stat = stats[i] ?? null;
+    // The file's host could not be reached: nothing is known, change nothing.
+    if (stat && stat.mtimeMs < 0) continue;
+    await reconcile(tab, w, gen, stat);
   }
   renderBanner();
 }
 
-async function checkAll(): Promise<void> {
-  if (checking) return;
-  checking = true;
+async function checkAll(kind: Kind): Promise<void> {
+  if (checking[kind]) return;
+  checking[kind] = true;
   try {
-    await check(getTabs());
+    await check(getTabs().filter((t) => isRemotePath(t.filePath) === (kind === 'remote')));
   } catch (err) {
     // Never let one bad pass stop the watcher, or fail without a trace.
     log.error('disk-watch: check failed:', err instanceof Error ? (err.stack ?? err.message) : String(err));
   } finally {
-    checking = false;
+    checking[kind] = false;
   }
 }
 
@@ -207,7 +219,8 @@ export async function trackSave<T>(tab: Tab, write: () => Promise<T>): Promise<T
       const w = watchFor(tab);
       w.gen++;
       const stats = await statPaths([tab.filePath]);
-      w.stat = stats ? stats[0] : undefined;
+      const stat = stats ? stats[0] : undefined;
+      w.stat = stat && stat.mtimeMs < 0 ? undefined : stat;
       w.missing = 0;
       w.conflict = null;
     }
@@ -301,7 +314,14 @@ export function initDiskWatch(read: Reader): void {
     renderBanner();
   });
 
-  setInterval(() => void checkAll(), POLL_INTERVAL_MS);
-  window.addEventListener('focus', () => void checkAll());
-  void checkAll();
+  setInterval(() => {
+    void checkAll('local');
+    if (++polls % REMOTE_EVERY === 0) void checkAll('remote');
+  }, POLL_INTERVAL_MS);
+  window.addEventListener('focus', () => {
+    void checkAll('local');
+    void checkAll('remote');
+  });
+  void checkAll('local');
+  void checkAll('remote');
 }

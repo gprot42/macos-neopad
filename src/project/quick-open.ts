@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getProjectRoot, onProjectChange, openProjectFile, pickFolder } from './project';
+import { joinPath } from '../remote/paths';
 import { log } from '../utils/logger';
 
 /** Go to File: a palette that filters the open folder's files by name. */
@@ -154,7 +155,7 @@ export function openQuickOpen(): void {
     const rel = shown[i];
     if (!rel) return;
     close();
-    void openProjectFile(`${root}/${rel}`);
+    void openProjectFile(joinPath(root, rel));
   };
 
   input.addEventListener('input', () => {

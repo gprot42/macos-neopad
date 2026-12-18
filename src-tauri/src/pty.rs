@@ -27,6 +27,7 @@ impl Default for PtyState {
 pub fn pty_spawn(
     app: AppHandle,
     cwd: Option<String>,
+    remote: Option<String>,
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
@@ -48,15 +49,28 @@ pub fn pty_spawn(
         })
         .map_err(|e| format!("openpty failed: {e}"))?;
 
-    let mut cmd = CommandBuilder::new("/bin/bash");
-    cmd.arg("-l");
-    // Inherit the parent environment so bash has PATH, HOME, USER, etc.
+    // A shell on another machine (`remote` is an ssh:// URL, whose path is
+    // the folder to start in), or the local login shell.
+    let mut cmd = match remote.filter(|r| !r.is_empty()) {
+        Some(url) => {
+            let (program, args) = crate::remote::parse(&url)?.shell_command()?;
+            let mut cmd = CommandBuilder::new(program);
+            cmd.args(args);
+            cmd
+        }
+        None => {
+            let mut cmd = CommandBuilder::new("/bin/bash");
+            cmd.arg("-l");
+            cmd
+        }
+    };
+    // Inherit the parent environment so the shell has PATH, HOME, USER, etc.
     // (portable-pty's CommandBuilder starts with an empty environment.)
     for (key, val) in std::env::vars() {
         cmd.env(key, val);
     }
     let dir = cwd
-        .filter(|d| !d.is_empty())
+        .filter(|d| !d.is_empty() && !crate::remote::is_remote(d))
         .or_else(|| dirs::home_dir().map(|p| p.to_string_lossy().into_owned()));
     if let Some(d) = dir {
         cmd.cwd(d);
@@ -66,7 +80,7 @@ pub fn pty_spawn(
     let child = pair
         .slave
         .spawn_command(cmd)
-        .map_err(|e| format!("spawn bash failed: {e}"))?;
+        .map_err(|e| format!("could not start the shell: {e}"))?;
     // Slave is held by the child; drop our reference so EOF propagates on exit.
     drop(pair.slave);
 
@@ -102,7 +116,21 @@ pub fn pty_spawn(
                 Err(_) => break,
             }
         }
-        let _ = app_thread.emit("pty-exit", ());
+        // The shell ended by itself (not through pty_kill): forget the
+        // session so the next spawn starts a new one, and tell the panel.
+        if running_thread.swap(false, Ordering::Relaxed) {
+            if let Ok(mut guard) = app_thread.state::<PtyState>().0.lock() {
+                if guard
+                    .as_ref()
+                    .is_some_and(|s| Arc::ptr_eq(&s.running, &running_thread))
+                {
+                    if let Some(mut session) = guard.take() {
+                        let _ = session.child.wait();
+                    }
+                }
+            }
+            let _ = app_thread.emit("pty-exit", ());
+        }
     });
 
     *guard = Some(PtySession {

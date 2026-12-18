@@ -1,9 +1,20 @@
 # NeoPad Version
 
 ## Current Version
-0.0.5
+0.0.6
 
 ## Changelog
+
+#### 0.0.6 (2026-12-18)
+- **File management in the tree**: right-click a file or folder for New File, New Folder, Rename, Copy Path, Reveal in Finder and Move to Trash; right-click the empty part of the tree, or use the + button, to create at the top of the folder. Works in remote folders too (there a delete is permanent, and says so first). Renaming a file or folder moves its open tabs with it; nothing is ever overwritten
+- **Git awareness**: in a folder that is a Git repository the tree marks modified (M), added (A), untracked (U), deleted (D) and conflicted (C) files and the folders containing them, and the status bar shows the branch. The editor shows a coloured bar beside lines that differ from the last commit (green added, blue changed, red where lines were removed), updated as you type
+- **Show Changes** (View → Show Changes (Git), ⌥⌘D, or click the branch in the status bar): the file at its last commit beside the tab as it is now; the right side stays editable. NeoPad only reads from Git and never changes a repository. Works in remote folders using the host's git
+- **Remote folders over SSH** (NeoPad → Open Remote Folder (SSH)…, ⌥⇧⌘O): browse a folder on another machine in the file tree and open, edit and save its files; Go to File, Find in Files and external-change detection work there too. Uses the Mac's own `ssh`, so `~/.ssh/config`, keys, the agent and jump hosts apply. A host that asks for a password or passphrase is signed in to once in the terminal panel
+- **Remote terminal**: with a remote folder open, the terminal panel opens a shell on that host, in that folder
+- **Port forwarding** (NeoPad → Forward Remote Port…, or Ports in the remote terminal's toolbar): makes a port on the remote host reachable as `localhost` on this Mac, over the connection NeoPad already has
+- **Open URL** (NeoPad → Open URL…, ⇧⌘U): opens a copy of a text file from an https address in a new tab; links to a file's page on GitHub, GitLab or a gist are followed to the file itself
+- **Settings sync between Macs** (Settings → Sync Between Macs): preferences and installed plugins are kept in `NeoPad/settings.json` inside iCloud Drive, Google Drive, Dropbox, OneDrive or any folder you choose
+- Fixed: after typing `exit` in the terminal, reopening it could show a dead terminal
 
 #### 0.0.5 (2026-11-26)
 - **Stay on Top** (View → Stay on Top, ⌃⌘T): keeps the NeoPad window above other apps' windows until switched off; the choice is remembered between launches

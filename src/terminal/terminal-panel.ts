@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { settingsStore } from '../settings/settings-store';
 import { getActiveTab } from '../tabs/tab-store';
 import { getProjectRoot } from '../project/project';
+import { isRemotePath, parentDir, remoteBase, remoteHostLabel } from '../remote/paths';
 import { log } from '../utils/logger';
 import type { Terminal as XTerm } from '@xterm/xterm';
 import type { FitAddon as XFitAddon } from '@xterm/addon-fit';
@@ -16,6 +17,8 @@ let xtermEl: HTMLElement | null = null;
 let outputUnlisten: UnlistenFn | null = null;
 let exitUnlisten: UnlistenFn | null = null;
 let sessionLive = false;
+/** `ssh://host` the live session is a shell on, or null for the local shell. */
+let sessionRemote: string | null = null;
 let initialized = false;
 
 const MIN_FONT = 8;
@@ -113,6 +116,12 @@ async function ensureTerm(): Promise<void> {
   });
   exitUnlisten = await listen('pty-exit', () => {
     sessionLive = false;
+    if (sessionRemote) {
+      // Keep the panel open: if ssh could not connect, its message is the
+      // only explanation there is.
+      term?.write(`\r\n\x1b[2m[Disconnected from ${remoteHostLabel(sessionRemote)}]\x1b[0m\r\n`);
+      return;
+    }
     void hideTerminal();
   });
 
@@ -149,6 +158,9 @@ function setupToolbar(): void {
   dec?.addEventListener('click', () => decreaseTerminalFont());
   inc?.addEventListener('click', () => increaseTerminalFont());
   close?.addEventListener('click', () => void hideTerminal());
+  document.getElementById('term-ports')?.addEventListener('click', () => {
+    void import('../remote/ports').then((m) => m.showPortsDialog());
+  });
 }
 
 function fitAndResize(): void {
@@ -197,9 +209,28 @@ export function isTerminalVisible(): boolean {
   return !!panelEl && !panelEl.classList.contains('hidden');
 }
 
-export async function showTerminal(): Promise<void> {
+/** Whether a shell is running in the panel, and on which host (null = this Mac). */
+export function terminalSession(): { live: boolean; remote: string | null } {
+  return { live: sessionLive, remote: sessionRemote };
+}
+
+function setTitle(): void {
+  const title = document.querySelector('#terminal-toolbar .terminal-title');
+  if (title) title.textContent = sessionRemote ? `Terminal — ${remoteHostLabel(sessionRemote)}` : 'Terminal';
+  // Port forwarding only makes sense for a shell on another machine.
+  document.getElementById('term-ports')?.classList.toggle('hidden', !sessionRemote);
+}
+
+/**
+ * Open the terminal panel. With a remote folder open (or a remote file in
+ * front) the shell runs on that host, in that folder; `remote` asks for a
+ * shell on a particular host or folder (`ssh://host[/path]`), replacing a
+ * shell that is running somewhere else.
+ */
+export async function showTerminal(opts: { remote?: string } = {}): Promise<void> {
   log.info('terminal: showTerminal called');
-  if (!settingsStore.get().terminalEnabled) {
+  // Signing in to a host has to happen in the terminal, enabled or not.
+  if (!settingsStore.get().terminalEnabled && !opts.remote) {
     log.warn('terminal: feature disabled, aborting');
     return;
   }
@@ -227,19 +258,32 @@ export async function showTerminal(): Promise<void> {
   await new Promise((r) => requestAnimationFrame(r));
   fitAndResize();
 
+  if (sessionLive && opts.remote && remoteBase(opts.remote) !== sessionRemote) {
+    await invoke('pty_kill');
+    sessionLive = false;
+    term.reset();
+  }
+
   if (!sessionLive) {
     const active = getActiveTab();
-    const cwd =
+    const where =
+      opts.remote ??
       getProjectRoot() ??
-      (active?.filePath ? active.filePath.replace(/\/[^/]*$/, '') : undefined);
+      (active?.filePath ? parentDir(active.filePath) : undefined);
+    const remote = isRemotePath(where) ? where : null;
+    const cwd = remote ? undefined : where;
     try {
-      log.info('terminal: spawning pty', { cwd, cols: term.cols, rows: term.rows });
+      log.info('terminal: spawning pty', { cwd, remote, cols: term.cols, rows: term.rows });
+      if (remote) term.write(`\x1b[2mConnecting to ${remoteHostLabel(remote)}…\x1b[0m\r\n`);
       await invoke('pty_spawn', {
         cwd: cwd ?? null,
+        remote,
         cols: term.cols,
         rows: term.rows,
       });
       sessionLive = true;
+      sessionRemote = remoteBase(remote);
+      setTitle();
       log.info('terminal: pty spawned');
     } catch (e) {
       log.error('terminal: pty_spawn failed', String(e));
@@ -258,7 +302,9 @@ export async function hideTerminal(): Promise<void> {
     await invoke('pty_kill');
     sessionLive = false;
   }
-  if (term) term.clear();
+  sessionRemote = null;
+  setTitle();
+  if (term) term.reset();
   settingsStore.update({ terminalOpen: false });
 }
 

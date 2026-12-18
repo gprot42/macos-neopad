@@ -6,9 +6,13 @@ use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_fs::FsExt;
 
 mod encoding;
+mod git;
 mod plugins;
 mod project;
 mod pty;
+mod remote;
+mod sync;
+mod web;
 
 struct PendingFiles(Mutex<Vec<String>>);
 
@@ -61,45 +65,94 @@ fn append_log(lines: String) {
 }
 
 #[tauri::command]
-fn read_file_bytes(path: String) -> Result<String, String> {
-    let data = std::fs::read(&path).map_err(|e| format!("Failed to read {}: {}", path, e))?;
+async fn read_file_bytes(path: String) -> Result<String, String> {
+    let data = remote::read_any(path).await?;
     Ok(base64::engine::general_purpose::STANDARD.encode(&data))
 }
 
+/// Write a file from base64. Used for binary formats (.docx) on remote hosts;
+/// local files are written through the fs plugin.
 #[tauri::command]
-fn read_file_text(path: String) -> Result<String, String> {
-    std::fs::read_to_string(&path).map_err(|e| format!("Failed to read {}: {}", path, e))
+async fn write_file_bytes(path: String, data: String) -> Result<(), String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .map_err(|e| e.to_string())?;
+    remote::write_any(path, bytes).await
+}
+
+#[tauri::command]
+async fn read_file_text(path: String) -> Result<String, String> {
+    let label = path.clone();
+    let data = remote::read_any(path).await?;
+    String::from_utf8(data).map_err(|_| format!("Failed to read {label}: it is not UTF-8 text"))
 }
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FileStat {
+    /// Negative when the file could not be looked at (its host is unreachable).
     mtime_ms: f64,
     size: u64,
 }
 
+fn local_stat(path: &str) -> Option<FileStat> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some(FileStat {
+        mtime_ms: mtime.as_secs_f64() * 1000.0,
+        size: meta.len(),
+    })
+}
+
 /// Modification time and size of each path, or `None` where there is no such
 /// file. The frontend polls this to notice files changed outside NeoPad.
+/// Paths may be `ssh://` URLs; those of one host are looked at in one go.
 #[tauri::command]
 async fn file_stats(paths: Vec<String>) -> Vec<Option<FileStat>> {
-    paths
-        .iter()
-        .map(|path| {
-            let meta = std::fs::metadata(path).ok()?;
-            if !meta.is_file() {
-                return None;
+    if !paths.iter().any(|p| remote::is_remote(p)) {
+        return paths.iter().map(|p| local_stat(p)).collect();
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        const UNKNOWN: FileStat = FileStat { mtime_ms: -1.0, size: 0 };
+        let mut out: Vec<Option<FileStat>> = Vec::with_capacity(paths.len());
+        // host -> (remote, indexes into `paths`)
+        let mut hosts: Vec<(remote::Remote, Vec<usize>, Vec<String>)> = Vec::new();
+        for (i, path) in paths.iter().enumerate() {
+            match remote::Remote::parse(path) {
+                None => out.push(local_stat(path)),
+                Some(Err(_)) => out.push(None),
+                Some(Ok(r)) => {
+                    out.push(Some(UNKNOWN));
+                    let base = r.base();
+                    match hosts.iter_mut().find(|(h, _, _)| h.base() == base) {
+                        Some((_, idx, files)) => {
+                            idx.push(i);
+                            files.push(r.path);
+                        }
+                        None => hosts.push((r.clone(), vec![i], vec![r.path])),
+                    }
+                }
             }
-            let mtime = meta
-                .modified()
-                .ok()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?;
-            Some(FileStat {
-                mtime_ms: mtime.as_secs_f64() * 1000.0,
-                size: meta.len(),
-            })
-        })
-        .collect()
+        }
+        for (host, idx, files) in hosts {
+            let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+            if let Ok(stats) = host.stat(&refs) {
+                for (slot, stat) in idx.into_iter().zip(stats) {
+                    out[slot] = stat.map(|(mtime_ms, size)| FileStat { mtime_ms, size });
+                }
+            }
+        }
+        out
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// The View → Stay on Top menu item, kept so its checkmark can follow the window.
@@ -137,7 +190,18 @@ pub fn run() {
             get_pending_files,
             read_file_bytes,
             read_file_text,
+            write_file_bytes,
             file_stats,
+            remote::remote_connect,
+            remote::remote_hosts,
+            remote::remote_is_connected,
+            remote::remote_forward,
+            remote::remote_unforward,
+            remote::open_localhost,
+            web::fetch_url,
+            sync::sync_locations,
+            sync::sync_read,
+            sync::sync_write,
             set_stay_on_top,
             encoding::read_text_file,
             encoding::write_text_file,
@@ -157,7 +221,13 @@ pub fn run() {
             project::project_open,
             project::project_read_dir,
             project::project_list_files,
-            project::project_search
+            project::project_search,
+            project::project_create,
+            project::project_rename,
+            project::project_delete,
+            project::project_reveal,
+            git::git_status,
+            git::git_head_file
         ])
         .setup(|app| {
             // Register file type handlers with macOS on every launch
@@ -232,8 +302,16 @@ pub fn run() {
             let open = MenuItemBuilder::with_id("open_file", "Open...")
                 .accelerator("CmdOrCtrl+O")
                 .build(handle)?;
+            let open_url = MenuItemBuilder::with_id("open_url", "Open URL...")
+                .accelerator("CmdOrCtrl+Shift+U")
+                .build(handle)?;
+            let forward_port =
+                MenuItemBuilder::with_id("forward_port", "Forward Remote Port...").build(handle)?;
             let open_folder = MenuItemBuilder::with_id("open_folder", "Open Folder...")
                 .accelerator("CmdOrCtrl+Alt+O")
+                .build(handle)?;
+            let open_remote = MenuItemBuilder::with_id("open_remote", "Open Remote Folder (SSH)...")
+                .accelerator("CmdOrCtrl+Alt+Shift+O")
                 .build(handle)?;
             let close_folder =
                 MenuItemBuilder::with_id("close_folder", "Close Folder").build(handle)?;
@@ -298,6 +376,9 @@ pub fn run() {
             let split_editor = MenuItemBuilder::with_id("split_editor", "Split Editor")
                 .accelerator("CmdOrCtrl+\\")
                 .build(handle)?;
+            let show_changes = MenuItemBuilder::with_id("show_changes", "Show Changes (Git)")
+                .accelerator("CmdOrCtrl+Alt+D")
+                .build(handle)?;
             let stay_on_top = CheckMenuItemBuilder::with_id("stay_on_top", "Stay on Top")
                 .accelerator("Cmd+Ctrl+T")
                 .build(handle)?;
@@ -329,7 +410,10 @@ pub fn run() {
                 .item(&new_tab)
                 .separator()
                 .item(&open)
+                .item(&open_url)
                 .item(&open_folder)
+                .item(&open_remote)
+                .item(&forward_port)
                 .item(&close_folder)
                 .item(&go_to_file)
                 .item(&reopen_closed)
@@ -369,6 +453,7 @@ pub fn run() {
                 .item(&toggle_preview)
                 .item(&toggle_outline)
                 .item(&split_editor)
+                .item(&show_changes)
                 .separator()
                 .item(&stay_on_top)
                 .separator()

@@ -1,6 +1,6 @@
 [package]
 name = "neopad"
-version = "0.0.5"
+version = "0.0.6"
 description = "NeoPad - Tabbed text editor"
 authors = ["you"]
 license = ""
@@ -32,7 +32,7 @@ tauri-plugin-dialog = "2.6.0"
 tauri-plugin-fs = "2.4.5"
 tauri-plugin-deep-link = "2"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSString", "NSURL", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSString", "NSURL", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSFileManager", "NSError"] }
 dirs = "6.0.0"
 portable-pty = "0.8"
 objc2-vision = "0.3.2"

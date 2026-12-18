@@ -3,6 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { getActiveTab } from '../tabs/tab-store';
 import { getEditor } from '../editor/editor-manager';
 import { openFileByPath } from '../file/file-ops';
+import { isRemotePath, pathOnHost } from '../remote/paths';
 import { log } from '../utils/logger';
 
 /**
@@ -58,7 +59,9 @@ export function getProjectRoot(): string | null {
 }
 
 export function getProjectName(): string {
-  return state.root ? state.root.split('/').filter(Boolean).pop() ?? state.root : '';
+  if (!state.root) return '';
+  const path = pathOnHost(state.root);
+  return path.split('/').filter(Boolean).pop() ?? path;
 }
 
 /** Called when a folder is opened or closed. */
@@ -101,10 +104,17 @@ export async function restoreProject(): Promise<void> {
       // Going through project_open again re-grants write access to the folder.
       state.root = await invoke<string>('project_open', { path: state.root });
     } catch (err) {
-      log.warn('project: last folder is gone:', state.root, err instanceof Error ? err.message : String(err));
-      state.root = null;
-      state.expanded = [];
-      saveProjectState();
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isRemotePath(state.root)) {
+        // Probably just not signed in yet: keep the folder, and let the
+        // sidebar offer to connect.
+        log.info('project: remote folder not reachable yet:', state.root, msg);
+      } else {
+        log.warn('project: last folder is gone:', state.root, msg);
+        state.root = null;
+        state.expanded = [];
+        saveProjectState();
+      }
     }
   }
   listeners.forEach((fn) => fn());

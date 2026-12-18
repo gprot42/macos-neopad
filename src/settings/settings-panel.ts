@@ -2,6 +2,8 @@ import { settingsStore, type Settings } from './settings-store';
 import { disableTerminalFeature } from '../terminal/terminal-panel';
 import { getPluginThemes, selectTheme } from '../plugins/plugin-manager';
 import { openPlugins } from '../plugins/plugins-panel';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { findSyncLocations, getSyncStatus, onSyncChange, setSyncFolder, syncNow } from './sync';
 
 let isOpen = false;
 
@@ -75,6 +77,19 @@ export function openSettings(): void {
         <input type="checkbox" id="setting-terminal-enabled" ${settings.terminalEnabled ? 'checked' : ''} style="width: auto; margin: 0;" />
         Enable integrated terminal (View → Toggle Terminal, Ctrl+\`)
       </label>
+    </div>
+
+    <div class="settings-section settings-section-divider">
+      <label class="settings-label-heading">Sync Between Macs</label>
+    </div>
+
+    <div class="settings-section">
+      <label>Keep settings and plugins in step through</label>
+      <div class="settings-row">
+        <select id="setting-sync-folder"></select>
+        <button type="button" class="settings-link-btn" id="setting-sync-now">Sync Now</button>
+      </div>
+      <p class="settings-hint" id="setting-sync-status"></p>
     </div>
 
     <div class="settings-section settings-section-divider">
@@ -189,6 +204,9 @@ export function openSettings(): void {
     if (!enabled) void disableTerminalFeature();
   });
 
+  // Sync folder
+  setupSync(panel);
+
   // Auto-lock enabled toggle
   const autoLockCheckbox = panel.querySelector<HTMLInputElement>('#setting-autolock-enabled')!;
   const timeoutSection = panel.querySelector<HTMLElement>('#autolock-timeout-section')!;
@@ -241,6 +259,87 @@ export function openSettings(): void {
     }
   };
   document.addEventListener('keydown', escHandler);
+}
+
+let syncStatusRenderer: (() => void) | null = null;
+onSyncChange(() => {
+  if (isOpen) syncStatusRenderer?.();
+});
+
+function timeAgo(ms: number): string {
+  const secs = Math.round((Date.now() - ms) / 1000);
+  if (secs < 10) return 'just now';
+  if (secs < 90) return `${secs} seconds ago`;
+  return `${Math.round(secs / 60)} minutes ago`;
+}
+
+/** The "Sync Between Macs" section: where to sync, and how it is going. */
+function setupSync(panel: HTMLElement): void {
+  const select = panel.querySelector<HTMLSelectElement>('#setting-sync-folder')!;
+  const statusEl = panel.querySelector<HTMLElement>('#setting-sync-status')!;
+  const nowBtn = panel.querySelector<HTMLButtonElement>('#setting-sync-now')!;
+  const CHOOSE = '\u0000choose';
+
+  const option = (value: string, text: string): HTMLOptionElement => {
+    const el = document.createElement('option');
+    el.value = value;
+    el.textContent = text;
+    return el;
+  };
+
+  const renderStatus = (): void => {
+    const status = getSyncStatus();
+    nowBtn.style.display = status.folder ? '' : 'none';
+    statusEl.classList.toggle('error', !!status.error);
+    if (!status.folder) {
+      statusEl.textContent =
+        'Off. Pick a folder that is shared between your Macs; NeoPad keeps one small file, NeoPad/settings.json, in it.';
+    } else if (status.error) {
+      statusEl.textContent = status.error;
+    } else {
+      statusEl.textContent = `${status.folder}/NeoPad/settings.json${
+        status.lastSyncedAt ? ` — synced ${timeAgo(status.lastSyncedAt)}` : ''
+      }`;
+    }
+  };
+
+  const renderOptions = async (): Promise<void> => {
+    const locations = await findSyncLocations();
+    const status = getSyncStatus();
+    select.replaceChildren(option('', 'Off'));
+    for (const loc of locations) select.appendChild(option(loc.path, loc.label));
+    if (status.folder && !locations.some((l) => l.path === status.folder)) {
+      select.appendChild(option(status.folder, status.label ?? status.folder));
+    }
+    select.appendChild(option(CHOOSE, 'Choose Folder…'));
+    select.value = status.folder ?? '';
+    renderStatus();
+  };
+
+  select.addEventListener('change', async () => {
+    let folder: string | null = select.value || null;
+    let label = select.selectedOptions[0]?.textContent ?? null;
+    if (folder === CHOOSE) {
+      const picked = await openDialog({ directory: true, multiple: false, title: 'Folder to sync NeoPad settings through' });
+      if (typeof picked !== 'string') {
+        select.value = getSyncStatus().folder ?? '';
+        return;
+      }
+      folder = picked;
+      label = picked.split('/').filter(Boolean).pop() ?? picked;
+    }
+    statusEl.textContent = folder ? 'Syncing…' : '';
+    await setSyncFolder(folder, label);
+    await renderOptions();
+  });
+  nowBtn.addEventListener('click', () => {
+    statusEl.textContent = 'Syncing…';
+    void syncNow();
+  });
+
+  // Follow syncs that happen while the panel is open.
+  syncStatusRenderer = renderStatus;
+  void renderOptions();
 }
 
 export function closeSettings(): void {

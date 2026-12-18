@@ -136,11 +136,6 @@
   opacity: 0.6;
 }
 
-.tree-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 /* Find in Files */
 .search-form {
   display: flex;
@@ -311,4 +306,50 @@
   color: #fff;
   font: inherit;
   cursor: pointer;
+}
+
+/* Second choice next to "Open Folder…", and the Connect button of a remote folder */
+.project-open-btn.secondary {
+  margin-top: 8px;
+  background: transparent;
+  color: var(--fg);
+  border-color: var(--border);
+}
+
+/* "Not connected" strip above a remote tree that was read earlier */
+.project-stale {
+  padding: 8px 12px 10px;
+  border-bottom: 1px solid var(--border);
+  opacity: 1;
+}
+
+/* Git marks in the file tree */
+.tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tree-git {
+  flex: none;
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0.9;
+}
+
+.tree-row.git-modified,
+.tree-row.git-changed {
+  color: var(--git-modified);
+}
+
+.tree-row.git-added,
+.tree-row.git-untracked {
+  color: var(--git-added);
+}
+
+.tree-row.git-deleted,
+.tree-row.git-conflict {
+  color: var(--git-deleted);
 }

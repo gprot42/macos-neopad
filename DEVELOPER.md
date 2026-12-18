@@ -121,9 +121,18 @@ src/
     encoding.ts              # Encoding list; read/write text in a given encoding (via Rust)
     encoding-picker.ts       # Status bar menu: Reopen / Save with Encoding
     window-state.ts          # Save/restore window position on quit/launch
+  remote/
+    paths.ts                 # ssh:// path helpers
+    remote.ts                # Open Remote Folder dialog, connecting and sign-in
+    ports.ts                 # Port forwarding dialog
   project/
     project.ts               # Open folder state, persistence, opening files in tabs
-    sidebar.ts               # File tree and Find in Files sidebar
+    sidebar.ts               # File tree (with file management and Git marks) and Find in Files sidebar
+  git/
+    git.ts                   # Git status of the open folder: changed files, branch
+    gutter.ts                # Change markers beside lines that differ from the last commit
+    diff.ts                  # Line diff (Myers) behind the change markers
+    diff-view.ts             # Show Changes: last commit beside the current text
     quick-open.ts            # Go to File palette
   markdown/
     preview.ts               # Live Markdown preview pane
@@ -137,6 +146,7 @@ src/
     content-assist.ts        # Emoji shortcodes, paste-URL-as-link
   settings/
     settings-store.ts        # Persist settings to localStorage
+    sync.ts                  # Settings and plugin sync through a cloud-synced folder
     settings-panel.ts        # Settings UI
   styles/
     main.css                 # App chrome styles
@@ -147,7 +157,11 @@ src-tauri/
   src/lib.rs                 # Rust entry point, Tauri commands, native menu
   src/plugins.rs             # Plugins folder: list, confined reads, .vsix install, Open VSX download
   src/encoding.rs            # Encoding detection, decode and encode for text files
-  src/project.rs             # Folder support: directory listing, .gitignore-aware file list and search
+  src/project.rs             # Folder support: directory listing, .gitignore-aware file list and search, create/rename/delete
+  src/git.rs                 # Read-only Git: status, branch, a file at the last commit (local and over SSH)
+  src/remote.rs              # Files on other machines over SSH (ssh:// paths), via the system ssh
+  src/web.rs                 # Open URL: https download via curl, GitHub/GitLab link rewriting
+  src/sync.rs                # Finds cloud folders; reads and writes the synced settings file
   Info.plist                 # Custom plist keys (CFBundleDocumentTypes, UTImportedTypeDeclarations)
   tauri.conf.json            # Tauri config (bundle ID, fileAssociations, window defaults)
   Cargo.toml                 # Rust dependencies
@@ -317,3 +331,17 @@ An install that contributes nothing usable is removed again straight away.
 | Large .docx files slow to open | Open | mammoth conversion is synchronous; large files block UI briefly |
 | Embedded images in .docx shown as paths | By design | Images extracted to `{docDir}/images/` folder; preview pane renders them |
 | Print output may show grey text | Partial | `@media print` forces black but WKWebView quirks may persist |
+
+## Testing the SSH support
+
+The tests that need a server are ignored by default. Point them at any host you
+can reach without a prompt, and at a scratch folder on it containing
+`readme.md`, `sub/main.rs` (both mentioning "needle" as in the test), a link
+`linkdir` to `sub`, and `node_modules/x/i.js`:
+
+```bash
+NEOPAD_TEST_SSH_URL=ssh://myhost/tmp/neopad-test cargo test --lib -- --include-ignored --test-threads=1
+```
+
+`NEOPAD_SSH_CONFIG` makes NeoPad (and the tests) use that file instead of
+`~/.ssh/config`.

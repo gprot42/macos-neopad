@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { writeTextFile } from '@tauri-apps/plugin-fs';
+import { isRemotePath } from '../remote/paths';
 
 /**
  * Text encodings. Each tab remembers the encoding its file was read in (see
@@ -63,7 +64,7 @@ export function readText(path: string, encoding?: string): Promise<DecodedText> 
 
 /** Write a text file. Rejects if `text` cannot be represented in `encoding`. */
 export async function writeText(path: string, text: string, encoding: string, bom: boolean): Promise<void> {
-  if (encoding === DEFAULT_ENCODING && !bom) {
+  if (encoding === DEFAULT_ENCODING && !bom && !isRemotePath(path)) {
     await writeTextFile(path, text);
   } else {
     await invoke('write_text_file', { path, text, encoding, bom });

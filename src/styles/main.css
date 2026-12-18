@@ -974,3 +974,332 @@ html, body {
 .tab-context-item.current {
   color: var(--accent);
 }
+
+/* Settings: small explanatory line under a control */
+.settings-hint {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  opacity: 0.65;
+  overflow-wrap: anywhere;
+}
+
+.settings-hint.error {
+  color: #f87171;
+  opacity: 1;
+}
+
+/* Status bar: marks a file that lives on another machine */
+.status-remote {
+  color: var(--accent);
+}
+
+/* Open Remote Folder dialog */
+#remote-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.remote-dialog-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 440px;
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding: 22px 24px;
+  background: var(--sidebar);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+  color: var(--fg);
+  font: 13px -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.remote-dialog-box h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.remote-dialog-message {
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  opacity: 0.7;
+}
+
+.remote-dialog-box input {
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px Menlo, Monaco, monospace;
+  outline: none;
+}
+
+.remote-dialog-box input:focus {
+  border-color: var(--accent);
+}
+
+.remote-dialog-error {
+  margin: 0;
+  min-height: 0;
+  font-size: 12px;
+  color: #f87171;
+}
+
+.remote-dialog-error:empty {
+  display: none;
+}
+
+.remote-dialog-heading {
+  margin-top: 6px;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  opacity: 0.55;
+}
+
+.remote-dialog-recent {
+  display: flex;
+  flex-direction: column;
+}
+
+.remote-dialog-recent button {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--fg);
+  font: 12px Menlo, Monaco, monospace;
+  text-align: left;
+  cursor: pointer;
+}
+
+.remote-dialog-recent button:hover {
+  background: var(--btn-hover);
+}
+
+.remote-recent-host {
+  flex: none;
+  color: var(--accent);
+}
+
+.remote-recent-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.8;
+}
+
+.remote-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.remote-dialog-actions button,
+.remote-notice button {
+  padding: 5px 14px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.remote-dialog-actions button:hover,
+.remote-notice button:hover {
+  background: var(--btn-hover);
+}
+
+.remote-dialog-actions button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+/* "Sign in in the terminal" notice, shown while waiting for an SSH login */
+.remote-notice {
+  position: fixed;
+  top: 44px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9000;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100vw - 48px);
+  padding: 8px 10px 8px 14px;
+  background: var(--sidebar);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
+  color: var(--fg);
+  font: 12px -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+/* Forward Remote Port dialog */
+.remote-port-row {
+  display: flex;
+  gap: 8px;
+}
+
+.remote-port-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.remote-port-row button,
+.remote-port-item button {
+  flex: none;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.remote-port-row button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.remote-port-item button:hover {
+  background: var(--btn-hover);
+}
+
+.remote-port-list:empty {
+  display: none;
+}
+
+.remote-port-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.remote-port-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 12px Menlo, Monaco, monospace;
+}
+
+.remote-dialog-actions button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+#term-ports.hidden {
+  display: none;
+}
+
+/* Git: change markers beside the line numbers, branch, diff view */
+:root {
+  --git-added: #2da44e;
+  --git-modified: #1f6feb;
+  --git-deleted: #cf222e;
+}
+
+.git-gutter {
+  width: 3px !important;
+  margin-left: 3px;
+}
+
+.git-gutter-added {
+  background: var(--git-added);
+}
+
+.git-gutter-modified {
+  background: var(--git-modified);
+}
+
+/* Lines removed: a short red line at the join. */
+.git-gutter-deleted,
+.git-gutter-deleted-below {
+  width: 8px !important;
+  box-sizing: border-box;
+}
+
+.git-gutter-deleted {
+  border-top: 2px solid var(--git-deleted);
+}
+
+.git-gutter-deleted-below {
+  border-bottom: 2px solid var(--git-deleted);
+}
+
+.status-branch {
+  cursor: pointer;
+}
+
+.status-branch:hover {
+  text-decoration: underline;
+}
+
+#git-diff-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.git-diff-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.git-diff-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-diff-header button {
+  padding: 3px 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.git-diff-header button:hover {
+  background: var(--btn-hover);
+}
+
+.git-diff-body {
+  flex: 1;
+  min-height: 0;
+}

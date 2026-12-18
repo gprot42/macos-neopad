@@ -1,5 +1,5 @@
 import { open, save } from '@tauri-apps/plugin-dialog';
-import { readFile, readTextFile, writeTextFile, writeFile } from '@tauri-apps/plugin-fs';
+import { readFile, readTextFile, writeFile } from '@tauri-apps/plugin-fs';
 import { readText, writeText, type EncodingChoice } from './encoding';
 import { invoke } from '@tauri-apps/api/core';
 import mammoth from 'mammoth';
@@ -27,6 +27,7 @@ import { encryptText, decryptText, isEncryptedPayload, isNeoFile } from '../cryp
 import { promptPassword, promptNewPassword } from '../crypto/password-dialog';
 import { lockManager } from '../crypto/lock-manager';
 import { trackSave, confirmOverwrite } from './disk-watch';
+import { isRemotePath } from '../remote/paths';
 
 // Track which tabs are .docx files so we know to save back as docx
 const docxTabs = new Set<string>();
@@ -88,7 +89,7 @@ async function saveNeoFile(filePath: string, content: string, existingPassword?:
   }
 
   const encrypted = await encryptText(content, password);
-  await writeTextFile(filePath, encrypted);
+  await writeText(filePath, encrypted, 'UTF-8', false);
   return password;
 }
 
@@ -431,7 +432,11 @@ async function saveMarkdownAsDocx(filePath: string, markdown: string): Promise<v
     }
     // Sanity check: .docx files start with PK\x03\x04 (ZIP magic)
     log.info('saveMarkdownAsDocx: first 4 bytes:', uint8Array[0], uint8Array[1], uint8Array[2], uint8Array[3]);
-    await writeFile(filePath, uint8Array);
+    if (isRemotePath(filePath)) {
+      await invoke('write_file_bytes', { path: filePath, data: base64 });
+    } else {
+      await writeFile(filePath, uint8Array);
+    }
     log.info('saveMarkdownAsDocx: wrote', uint8Array.length, 'bytes');
   } catch (err) {
     log.error('saveMarkdownAsDocx FAILED:', err instanceof Error ? err.message : String(err));

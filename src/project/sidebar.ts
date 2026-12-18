@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { getActiveTab, onTabsChange } from '../tabs/tab-store';
+import { getActiveTab, getTabs, onTabsChange, updateTabInfo } from '../tabs/tab-store';
 import {
   getProjectName,
   getProjectRoot,
@@ -10,6 +10,14 @@ import {
   saveProjectState,
   setProjectRoot,
 } from './project';
+import { isRemotePath, joinPath, parentDir, pathOnHost, remoteHostLabel } from '../remote/paths';
+import { trackSave } from '../file/disk-watch';
+import { isDocxTab } from '../file/file-ops';
+import { isNeoFile } from '../crypto/crypto-manager';
+import { detectLanguage } from '../editor/languages';
+import { dirStatus, fileStatus, onGitChange, refreshGit } from '../git/git';
+import { promptText, showContextMenu, type MenuItem } from '../utils/dialogs';
+import { connectRemote, showOpenRemoteDialog } from '../remote/remote';
 import { log } from '../utils/logger';
 
 /**
@@ -21,6 +29,8 @@ import { log } from '../utils/logger';
  */
 
 const REFRESH_INTERVAL_MS = 3000;
+/** A remote folder's tree is re-read every this many refreshes. */
+const REMOTE_REFRESH_EVERY = 4;
 const SEARCH_DEBOUNCE_MS = 300;
 const MIN_WIDTH = 160;
 const MAX_WIDTH = 600;
@@ -63,6 +73,8 @@ let view: View = 'files';
 
 /** Directory listings read so far, by directory path. */
 const listings = new Map<string, DirEntry[]>();
+/** Why a directory could not be read, by directory path. */
+const readErrors = new Map<string, string>();
 const rows = new Map<string, HTMLElement>();
 let treeEl: HTMLElement | null = null;
 let refreshing = false;
@@ -70,14 +82,19 @@ let refreshing = false;
 async function readDir(path: string): Promise<boolean> {
   try {
     const entries = await invoke<DirEntry[]>('project_read_dir', { path });
-    const changed = JSON.stringify(entries) !== JSON.stringify(listings.get(path));
+    const changed = readErrors.delete(path) || JSON.stringify(entries) !== JSON.stringify(listings.get(path));
     listings.set(path, entries);
     return changed;
   } catch (err) {
-    log.warn('sidebar: cannot read', path, err instanceof Error ? err.message : String(err));
-    const changed = listings.has(path);
-    listings.delete(path);
-    return changed;
+    const msg = err instanceof Error ? err.message : String(err);
+    const disconnected = isRemotePath(path) && msg.startsWith('Not connected');
+    if (readErrors.get(path) !== msg) log.warn('sidebar: cannot read', path, msg);
+    const changed = readErrors.get(path) !== msg;
+    readErrors.set(path, msg);
+    // A dropped connection says nothing about the folder: keep showing
+    // what was last read. Anything else means the folder is gone.
+    if (disconnected) return changed;
+    return listings.delete(path) || changed;
   }
 }
 
@@ -152,9 +169,25 @@ function renderTree(): void {
       name.className = 'tree-name';
       name.textContent = entry.name;
       row.append(twist, name);
+      const git = entry.isDir ? dirStatus(entry.path) : fileStatus(entry.path);
+      if (git) {
+        row.classList.add(`git-${git === 'changed' ? 'changed' : GIT_CLASS[git]}`);
+        if (git !== 'changed') {
+          const badge = document.createElement('span');
+          badge.className = 'tree-git';
+          badge.textContent = git;
+          badge.title = GIT_TITLE[git];
+          row.appendChild(badge);
+        }
+      }
       row.addEventListener('click', () => {
         if (entry.isDir) void toggleDir(entry.path);
         else void openProjectFile(entry.path);
+      });
+      row.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        showContextMenu(e.clientX, e.clientY, entryMenu(root, entry));
       });
       treeEl!.appendChild(row);
       rows.set(entry.path, row);
@@ -166,11 +199,168 @@ function renderTree(): void {
   if (treeEl.childElementCount === 0) {
     const empty = document.createElement('div');
     empty.className = 'project-empty';
-    empty.textContent = listings.has(root) ? 'This folder is empty.' : 'Reading folder…';
+    const error = readErrors.get(root);
+    empty.textContent = error ?? (listings.has(root) ? 'This folder is empty.' : 'Reading folder…');
+    if (error && isRemotePath(root)) empty.appendChild(connectButton(root));
     treeEl.appendChild(empty);
+  } else if (isRemotePath(root) && readErrors.get(root)?.startsWith('Not connected')) {
+    // The tree on screen is from before the connection dropped.
+    const stale = document.createElement('div');
+    stale.className = 'project-empty project-stale';
+    stale.textContent = `Not connected to ${remoteHostLabel(root)}.`;
+    stale.appendChild(connectButton(root));
+    treeEl.prepend(stale);
   }
   treeEl.scrollTop = scrollTop;
   markActiveFile();
+}
+
+// ── File management ─────────────────────────────────────────────────────────
+
+const GIT_CLASS = { M: 'modified', A: 'added', D: 'deleted', R: 'added', U: 'untracked', C: 'conflict' } as const;
+const GIT_TITLE = {
+  M: 'Modified since the last commit',
+  A: 'Added, not yet committed',
+  D: 'Deleted',
+  R: 'Renamed, not yet committed',
+  U: 'Untracked: not in Git yet',
+  C: 'Merge conflict',
+} as const;
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function badName(name: string): string | null {
+  if (name.includes('/')) return 'A name cannot contain a slash.';
+  if (name === '.' || name === '..') return 'That name is not allowed.';
+  return null;
+}
+
+/** Re-read the tree (and Git's view of it) after a change made here. */
+async function afterChange(): Promise<void> {
+  await refreshTree();
+  void refreshGit();
+}
+
+async function createIn(dir: string, isDir: boolean): Promise<void> {
+  const name = await promptText({
+    title: isDir ? 'New Folder' : 'New File',
+    message: `In ${pathOnHost(dir).split('/').pop() || '/'}`,
+    placeholder: isDir ? 'Folder name' : 'File name',
+    confirmLabel: 'Create',
+    validate: badName,
+  });
+  if (!name) return;
+  const path = joinPath(dir, name);
+  try {
+    await invoke('project_create', { path, isDir });
+  } catch (err) {
+    alert(errorText(err));
+    return;
+  }
+  // Show it: open the folder it went into.
+  const state = getProjectState();
+  if (dir !== getProjectRoot() && !state.expanded.includes(dir)) {
+    state.expanded.push(dir);
+    saveProjectState();
+  }
+  await afterChange();
+  if (!isDir) await openProjectFile(path);
+}
+
+/** Point open tabs, and the remembered open folders, at a renamed path. */
+async function followRename(from: string, to: string): Promise<void> {
+  const moved = (p: string): string | null =>
+    p === from ? to : p.startsWith(`${from}/`) ? to + p.slice(from.length) : null;
+  for (const tab of getTabs()) {
+    const next = tab.filePath ? moved(tab.filePath) : null;
+    if (!next) continue;
+    const keep = isNeoFile(next) || isDocxTab(tab.id);
+    // Inside trackSave so the change watcher takes the new path as its baseline.
+    await trackSave(tab, async () => updateTabInfo(tab.id, next, keep ? tab.language : detectLanguage(next)));
+  }
+  const state = getProjectState();
+  state.expanded = state.expanded.map((p) => moved(p) ?? p);
+  saveProjectState();
+}
+
+async function renameEntry(entry: DirEntry): Promise<void> {
+  const name = await promptText({
+    title: `Rename "${entry.name}"`,
+    value: entry.name,
+    confirmLabel: 'Rename',
+    selectStem: !entry.isDir,
+    validate: badName,
+  });
+  if (!name || name === entry.name) return;
+  const to = joinPath(parentDir(entry.path), name);
+  try {
+    await invoke('project_rename', { from: entry.path, to });
+  } catch (err) {
+    alert(errorText(err));
+    return;
+  }
+  await followRename(entry.path, to);
+  listings.delete(entry.path);
+  await afterChange();
+}
+
+async function deleteEntry(root: string, entry: DirEntry): Promise<void> {
+  const inside = (p: string | null): boolean => !!p && (p === entry.path || p.startsWith(`${entry.path}/`));
+  const unsaved = getTabs().filter((t) => t.isDirty && inside(t.filePath)).length;
+  const what = entry.isDir ? `the folder "${entry.name}" and everything in it` : `"${entry.name}"`;
+  const where = isRemotePath(entry.path)
+    ? `This removes it from ${remoteHostLabel(entry.path)} for good — there is no Trash there.`
+    : 'It will be moved to the Trash.';
+  const warn = unsaved ? `\n\n${unsaved === 1 ? 'An open tab has' : `${unsaved} open tabs have`} unsaved changes to it.` : '';
+  if (!confirm(`Delete ${what}?\n\n${where}${warn}`)) return;
+  try {
+    await invoke('project_delete', { root, path: entry.path });
+  } catch (err) {
+    alert(errorText(err));
+    return;
+  }
+  const state = getProjectState();
+  state.expanded = state.expanded.filter((p) => !inside(p));
+  saveProjectState();
+  await afterChange();
+}
+
+function entryMenu(root: string, entry: DirEntry): (MenuItem | null)[] {
+  const dir = entry.isDir ? entry.path : parentDir(entry.path);
+  const items: (MenuItem | null)[] = [
+    { label: 'New File…', onClick: () => void createIn(dir, false) },
+    { label: 'New Folder…', onClick: () => void createIn(dir, true) },
+    null,
+    { label: 'Rename…', onClick: () => void renameEntry(entry) },
+    { label: 'Copy Path', onClick: () => void navigator.clipboard.writeText(pathOnHost(entry.path)) },
+  ];
+  if (!isRemotePath(entry.path)) {
+    items.push({
+      label: 'Reveal in Finder',
+      onClick: () => void invoke('project_reveal', { path: entry.path }).catch((e) => alert(errorText(e))),
+    });
+  }
+  items.push(null, {
+    label: isRemotePath(entry.path) ? 'Delete…' : 'Move to Trash…',
+    onClick: () => void deleteEntry(root, entry),
+    danger: true,
+  });
+  return items;
+}
+
+function connectButton(root: string): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'project-open-btn';
+  btn.textContent = 'Connect';
+  btn.addEventListener('click', () => {
+    void connectRemote(root).then((ok) => {
+      if (ok && getProjectRoot() === root) void refreshTree();
+    });
+  });
+  return btn;
 }
 
 function markActiveFile(): void {
@@ -332,14 +522,21 @@ function renderSidebar(): void {
   header.className = 'project-header';
   const title = document.createElement('span');
   title.className = 'project-title';
-  title.textContent = root ? getProjectName() : 'No Folder';
-  title.title = root ?? '';
+  title.textContent = root
+    ? isRemotePath(root)
+      ? `${getProjectName()} — ${remoteHostLabel(root)}`
+      : getProjectName()
+    : 'No Folder';
+  title.title = root ? (isRemotePath(root) ? `${pathOnHost(root)} on ${remoteHostLabel(root)}` : root) : '';
   header.appendChild(title);
   if (root) {
     header.append(
       iconButton('Files', 'Show the file tree', () => setView('files'), view === 'files'),
       iconButton('Search', 'Find in Files (⇧⌘F)', () => setView('search'), view === 'search'),
     );
+  }
+  if (root && view === 'files') {
+    header.appendChild(iconButton('+', 'New file in this folder', () => void createIn(root, false)));
   }
   header.appendChild(iconButton('×', 'Hide sidebar (⇧⌘B)', () => toggleSidebar()));
   sidebarEl.appendChild(header);
@@ -357,7 +554,12 @@ function renderSidebar(): void {
     btn.className = 'project-open-btn';
     btn.textContent = 'Open Folder…';
     btn.addEventListener('click', () => void pickFolder());
-    empty.appendChild(btn);
+    const remoteBtn = document.createElement('button');
+    remoteBtn.type = 'button';
+    remoteBtn.className = 'project-open-btn secondary';
+    remoteBtn.textContent = 'Open Remote Folder…';
+    remoteBtn.addEventListener('click', () => void showOpenRemoteDialog());
+    empty.append(btn, remoteBtn);
     bodyEl.appendChild(empty);
     return;
   }
@@ -365,6 +567,14 @@ function renderSidebar(): void {
   if (view === 'files') {
     treeEl = document.createElement('div');
     treeEl.className = 'project-tree';
+    // Right-click on the empty part: create at the top of the folder.
+    treeEl.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      showContextMenu(e.clientX, e.clientY, [
+        { label: 'New File…', onClick: () => void createIn(root, false) },
+        { label: 'New Folder…', onClick: () => void createIn(root, true) },
+      ]);
+    });
     bodyEl.appendChild(treeEl);
     renderTree();
     void refreshTree();
@@ -469,6 +679,7 @@ export function initSidebar(): void {
 
   onProjectChange(() => {
     listings.clear();
+    readErrors.clear();
     search.results = null;
     search.error = '';
     searchSeq++;
@@ -476,11 +687,19 @@ export function initSidebar(): void {
     renderSidebar();
   });
   onTabsChange(markActiveFile);
+  onGitChange(() => {
+    if (getProjectState().sidebarVisible && view === 'files') renderTree();
+  });
 
   const refresh = (): void => {
     if (getProjectState().sidebarVisible && view === 'files') void refreshTree();
   };
-  setInterval(refresh, REFRESH_INTERVAL_MS);
+  let ticks = 0;
+  setInterval(() => {
+    // Each look at a remote folder is a command on the host: go easier.
+    if (isRemotePath(getProjectRoot()) && ++ticks % REMOTE_REFRESH_EVERY !== 0) return;
+    refresh();
+  }, REFRESH_INTERVAL_MS);
   window.addEventListener('focus', refresh);
 
   renderSidebar();

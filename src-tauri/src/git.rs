@@ -1,0 +1,348 @@
+//! Git awareness: which files in the open folder are modified, the current
+//! branch, and a file's content at the last commit (for the change markers
+//! in the editor and the diff view). Read-only; NeoPad never changes a
+//! repository. Works on remote (`ssh://`) folders by running the host's git.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+use serde::Serialize;
+
+use crate::remote::{self, Remote};
+
+/// A file at the last commit larger than this gets no change markers.
+const MAX_HEAD_FILE_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileStatus {
+    /// Absolute path (or `ssh://` URL). Ends in `/` for an untracked folder.
+    path: String,
+    /// `M` modified, `A` added, `D` deleted, `R` renamed, `U` untracked, `C` conflict.
+    status: char,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStatus {
+    /// Branch name, or a short description when no branch is checked out.
+    branch: String,
+    /// Changes whenever HEAD moves (commit, checkout, pull).
+    head: String,
+    files: Vec<FileStatus>,
+}
+
+/// Where the local git is, if there is one. `/usr/bin/git` on a Mac without
+/// the developer tools is a stub that pops up an install dialog, so it is
+/// only used when the tools are known to be there.
+fn local_git() -> Option<&'static Path> {
+    static GIT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    GIT.get_or_init(|| {
+        for candidate in [
+            "/opt/homebrew/bin/git",
+            "/usr/local/bin/git",
+            "/Library/Developer/CommandLineTools/usr/bin/git",
+            "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+        ] {
+            if Path::new(candidate).is_file() {
+                return Some(PathBuf::from(candidate));
+            }
+        }
+        let tools = Command::new("/usr/bin/xcode-select")
+            .arg("-p")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        tools.then(|| PathBuf::from("/usr/bin/git"))
+    })
+    .as_deref()
+}
+
+/// Whether `dir` or a folder above it has a `.git` (folder, or file in a worktree).
+fn in_repo(dir: &Path) -> bool {
+    dir.ancestors().any(|d| d.join(".git").exists())
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let out = Command::new(local_git()?)
+        .arg("-C")
+        .arg(dir)
+        // Never wait on a prompt, never take the optional locks a background
+        // status would otherwise fight a real git command over.
+        .args(["--no-optional-locks", "-c", "core.quotePath=false"])
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+/// Parse `git status --porcelain=v1 -z -b`. `to_path` turns a path relative
+/// to the top of the work tree into the form the frontend uses.
+fn parse_status(out: &[u8], head: &str, to_path: impl Fn(&str) -> String) -> GitStatus {
+    let mut branch = String::new();
+    let mut files = Vec::new();
+    let mut fields = out.split(|&b| b == 0).filter(|f| !f.is_empty());
+    while let Some(field) = fields.next() {
+        let text = String::from_utf8_lossy(field);
+        if let Some(header) = text.strip_prefix("## ") {
+            branch = if let Some(name) = header.strip_prefix("No commits yet on ") {
+                name.to_string()
+            } else if header.starts_with("HEAD (no branch)") {
+                format!("detached at {}", head.get(..7).unwrap_or(head))
+            } else {
+                header.split("...").next().unwrap_or(header).to_string()
+            };
+            continue;
+        }
+        if text.len() < 4 {
+            continue;
+        }
+        let (x, y) = (text.as_bytes()[0] as char, text.as_bytes()[1] as char);
+        let path = &text[3..];
+        let status = match (x, y) {
+            ('?', '?') => 'U',
+            ('!', '!') => continue,
+            ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D') => 'C',
+            ('R', _) | ('C', _) => {
+                // A rename or copy is followed by the path it came from.
+                fields.next();
+                'R'
+            }
+            ('A', _) => 'A',
+            ('D', _) | (_, 'D') => 'D',
+            _ => 'M',
+        };
+        files.push(FileStatus { path: to_path(path), status });
+    }
+    GitStatus { branch, head: head.to_string(), files }
+}
+
+fn local_status(root: &str) -> Option<GitStatus> {
+    let dir = Path::new(root);
+    if !in_repo(dir) {
+        return None;
+    }
+    let top = String::from_utf8(run_git(dir, &["rev-parse", "--show-toplevel"])?).ok()?;
+    let top = top.trim_end_matches('\n').to_string();
+    // No commits yet: there is no HEAD to name.
+    let head = run_git(dir, &["rev-parse", "HEAD"])
+        .map(|o| String::from_utf8_lossy(&o).trim().to_string())
+        .unwrap_or_default();
+    let out = run_git(dir, &["status", "--porcelain=v1", "-z", "-b"])?;
+    Some(parse_status(&out, &head, |rel| format!("{top}/{rel}")))
+}
+
+fn remote_status(r: &Remote) -> Result<Option<GitStatus>, String> {
+    // Prints: top-level NUL head NUL status…; nothing when not a work tree.
+    const SCRIPT: &str = r#"cd -- "$1" 2>/dev/null || exit 0
+command -v git >/dev/null 2>&1 || exit 0
+top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+head=$(git rev-parse HEAD 2>/dev/null)
+printf '%s\0%s\0' "$top" "$head"
+GIT_TERMINAL_PROMPT=0 git --no-optional-locks -c core.quotePath=false status --porcelain=v1 -z -b 2>/dev/null
+exit 0"#;
+    let out = r.run(SCRIPT, &[&r.path], None)?;
+    let mut parts = out.splitn(3, |&b| b == 0);
+    let (Some(top), Some(head), Some(status)) = (parts.next(), parts.next(), parts.next()) else {
+        return Ok(None);
+    };
+    let top = String::from_utf8_lossy(top).into_owned();
+    let head = String::from_utf8_lossy(head).into_owned();
+    Ok(Some(parse_status(status, &head, |rel| {
+        r.url_for(&format!("{top}/{rel}"))
+    })))
+}
+
+/// The state of the work tree containing `root`, or `None` if it is not in
+/// one (or there is no git).
+#[tauri::command]
+pub async fn git_status(root: String) -> Result<Option<GitStatus>, String> {
+    remote::blocking(move || {
+        if remote::is_remote(&root) {
+            remote_status(&remote::parse(&root)?)
+        } else {
+            Ok(local_status(&root))
+        }
+    })
+    .await
+}
+
+fn split_path(path: &str) -> Option<(&str, &str)> {
+    let (dir, name) = path.rsplit_once('/')?;
+    (!name.is_empty()).then_some((if dir.is_empty() { "/" } else { dir }, name))
+}
+
+fn head_text(bytes: Vec<u8>) -> Option<String> {
+    if bytes.len() > MAX_HEAD_FILE_BYTES {
+        return None;
+    }
+    // Only compare text with text: a file in another encoding would show
+    // every line as changed.
+    String::from_utf8(bytes).ok()
+}
+
+/// The content of `path` at the last commit, or `None` if it has none (new
+/// file, not in a repository, binary, too large).
+#[tauri::command]
+pub async fn git_head_file(path: String) -> Result<Option<String>, String> {
+    remote::blocking(move || {
+        if remote::is_remote(&path) {
+            let r = remote::parse(&path)?;
+            let Some((dir, name)) = split_path(&r.path) else {
+                return Ok(None);
+            };
+            // Exit status 3 = "no such thing at HEAD", told apart from a
+            // failed connection by the marker byte in front.
+            const SCRIPT: &str = r#"cd -- "$1" 2>/dev/null || { printf N; exit 0; }
+command -v git >/dev/null 2>&1 || { printf N; exit 0; }
+git cat-file -e "HEAD:./$2" 2>/dev/null || { printf N; exit 0; }
+printf Y
+git show "HEAD:./$2" 2>/dev/null"#;
+            let out = r.run(SCRIPT, &[dir, name], None)?;
+            return Ok(match out.split_first() {
+                Some((b'Y', rest)) => head_text(rest.to_vec()),
+                _ => None,
+            });
+        }
+        let Some((dir, name)) = split_path(&path) else {
+            return Ok(None);
+        };
+        let dir = Path::new(dir);
+        if !in_repo(dir) {
+            return Ok(None);
+        }
+        Ok(run_git(dir, &["show", &format!("HEAD:./{name}")]).and_then(head_text))
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_porcelain_status() {
+        let out = b"## main...origin/main [ahead 1]\0 M src/a.rs\0M  b.txt\0?? new dir/\0A  added.txt\0R  new name.txt\0old name.txt\0 D gone.txt\0UU clash.txt\0!! ignored.log\0MM both.txt\0";
+        let s = parse_status(out, "0123456789abcdef", |p| format!("/repo/{p}"));
+        assert_eq!(s.branch, "main");
+        let got: Vec<(&str, char)> = s.files.iter().map(|f| (f.path.as_str(), f.status)).collect();
+        assert_eq!(
+            got,
+            [
+                ("/repo/src/a.rs", 'M'),
+                ("/repo/b.txt", 'M'),
+                ("/repo/new dir/", 'U'),
+                ("/repo/added.txt", 'A'),
+                ("/repo/new name.txt", 'R'),
+                ("/repo/gone.txt", 'D'),
+                ("/repo/clash.txt", 'C'),
+                ("/repo/both.txt", 'M'),
+            ]
+        );
+        assert_eq!(parse_status(b"## HEAD (no branch)\0", "0123456789", |p| p.into()).branch, "detached at 0123456");
+        assert_eq!(parse_status(b"## No commits yet on trunk\0", "", |p| p.into()).branch, "trunk");
+    }
+
+    #[test]
+    fn reads_a_real_repository() {
+        let Some(git) = local_git() else {
+            return; // no git on this machine
+        };
+        let dir = std::env::temp_dir().join(format!("neopad-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        let rt = |f| tauri::async_runtime::block_on(f);
+        assert_eq!(rt(git_status(root.clone())).unwrap(), None);
+
+        let g = |args: &[&str]| {
+            let ok = Command::new(git)
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        g(&["init", "-q", "-b", "trunk"]);
+        std::fs::write(dir.join("sub/a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "bee\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-q", "-m", "first"]);
+
+        std::fs::write(dir.join("sub/a.txt"), "one\n2\n").unwrap();
+        std::fs::write(dir.join("sub/new.txt"), "n\n").unwrap();
+        // Asked about a subfolder; paths still come back absolute.
+        let s = rt(git_status(format!("{root}/sub"))).unwrap().unwrap();
+        assert_eq!(s.branch, "trunk");
+        assert_eq!(s.head.len(), 40);
+        let got: Vec<(String, char)> = s.files.into_iter().map(|f| (f.path, f.status)).collect();
+        assert_eq!(got, [(format!("{root}/sub/a.txt"), 'M'), (format!("{root}/sub/new.txt"), 'U')]);
+
+        let head = |p: &str| tauri::async_runtime::block_on(git_head_file(format!("{root}/{p}"))).unwrap();
+        assert_eq!(head("sub/a.txt").as_deref(), Some("one\ntwo\n"));
+        assert_eq!(head("sub/new.txt"), None);
+        assert_eq!(head("nope/x.txt"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Needs an SSH server reaching this machine; see remote.rs (run with
+    /// `--include-ignored --test-threads=1`).
+    #[test]
+    #[ignore]
+    fn reads_a_repository_over_ssh() {
+        let (Ok(url), Some(git)) = (std::env::var("NEOPAD_TEST_SSH_URL"), local_git()) else {
+            return;
+        };
+        let base = remote::parse(&url).unwrap();
+        let dir = PathBuf::from(format!("{}/git over ssh", base.path));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| {
+            let ok = Command::new(git)
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        let root = format!("{url}/git over ssh");
+        let status = |root: String| tauri::async_runtime::block_on(git_status(root)).unwrap();
+        g(&["init", "-q", "-b", "trunk"]);
+        std::fs::write(dir.join("it's.txt"), "one\ntwo\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-q", "-m", "first"]);
+        std::fs::write(dir.join("it's.txt"), "one\n2\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "n\n").unwrap();
+
+        let s = status(root.clone()).unwrap();
+        assert_eq!(s.branch, "trunk");
+        assert_eq!(s.head.len(), 40);
+        let top = std::fs::canonicalize(&dir).unwrap();
+        let top = base.url_for(&top.to_string_lossy());
+        let got: Vec<(String, char)> = s.files.into_iter().map(|f| (f.path, f.status)).collect();
+        assert_eq!(got, [(format!("{top}/it's.txt"), 'M'), (format!("{top}/new.txt"), 'U')]);
+
+        let head = |p: &str| tauri::async_runtime::block_on(git_head_file(format!("{root}/{p}"))).unwrap();
+        assert_eq!(head("it's.txt").as_deref(), Some("one\ntwo\n"));
+        assert_eq!(head("new.txt"), None);
+        assert_eq!(head("no/such.txt"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+        // A folder that is not a repository, and a host that is not there.
+        assert_eq!(status(format!("{url}/sub")), None);
+        assert!(tauri::async_runtime::block_on(git_status("ssh://no-such-host.invalid/x".into())).is_err());
+    }
+}

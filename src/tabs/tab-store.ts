@@ -139,6 +139,15 @@ export function updateTabInfo(
   }
 }
 
+/** Name a tab that has no file (a download, say). Saving it renames it again. */
+export function setTabTitle(id: string, title: string): void {
+  const tab = tabs.find((t) => t.id === id);
+  if (tab && title) {
+    tab.title = title;
+    notify();
+  }
+}
+
 export function setTabEncoding(id: string, encoding: string, bom: boolean): void {
   const tab = tabs.find((t) => t.id === id);
   if (tab) {

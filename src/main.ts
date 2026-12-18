@@ -18,6 +18,15 @@ import { initSplitView, toggleSplit, closeSplit, syncSplit, getFocusedTab, getFo
 import { pickFolder, restoreProject } from './project/project';
 import { initSidebar, toggleSidebar, showFindInFiles, closeFolder } from './project/sidebar';
 import { initQuickOpen, openQuickOpen } from './project/quick-open';
+import { showOpenRemoteDialog } from './remote/remote';
+import { showPortsDialog } from './remote/ports';
+import { showOpenUrlDialog } from './file/open-url';
+import { isRemotePath, remoteHostLabel } from './remote/paths';
+import { initSync } from './settings/sync';
+import { getBranch, initGit, onGitChange } from './git/git';
+import { initGitGutter } from './git/gutter';
+import { showChanges } from './git/diff-view';
+import { getProjectRoot } from './project/project';
 import { triggerFind, triggerReplace } from './search/search-bar';
 import { getAvailableLanguages } from './editor/languages';
 import { initPreview, togglePreview, showPreviewIfMarkdown, isPreviewVisible, getPreviewHTMLForExport } from './markdown/preview';
@@ -39,7 +48,6 @@ import { log } from './utils/logger';
 import { lockManager, startAutoLock, stopAutoLock, resetActivityTimer } from './crypto/lock-manager';
 import { encryptText, decryptText } from './crypto/crypto-manager';
 import { promptPassword, promptNewPassword } from './crypto/password-dialog';
-import { readTextFile } from '@tauri-apps/plugin-fs';
 import { applyChromeTheme, applyTheme } from './editor/apply-theme';
 import { restorePluginThemeSnapshot } from './plugins/plugin-themes';
 import { initPlugins } from './plugins/plugin-manager';
@@ -206,7 +214,10 @@ initQuickOpen();
 void restoreProject();
 
 // Load plugins (VS Code themes, grammars, snippets) in the background.
-void initPlugins();
+void initPlugins().then(() => initSync());
+initGit();
+initGitGutter();
+onGitChange(() => updateStatusBar());
 
 // Restore window position first (await so tracking doesn't race with restore),
 // then start tracking movements/resizes.
@@ -260,7 +271,16 @@ editor.onDidChangeModelContent(() => {
   }
 });
 
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+}
+
 // Status bar
+function inOpenFolder(path: string | null): boolean {
+  const root = getProjectRoot();
+  return !!root && !!path && path.startsWith(`${root.replace(/\/$/, '')}/`);
+}
+
 function updateStatusBar(): void {
   const statusBar = document.getElementById('status-bar')!;
   // Follows whichever pane is being typed in when the editor is split.
@@ -293,10 +313,16 @@ function updateStatusBar(): void {
 
   statusBar.innerHTML = `
     <span class="status-item">Ln ${line}, Col ${col}</span>
+    ${isRemotePath(tab.filePath)
+      ? `<span class="status-item status-remote" title="This file is on another machine, opened over SSH">SSH: ${escapeHtml(remoteHostLabel(tab.filePath))}</span>`
+      : ''}
     ${hasTextEncoding(tab)
       ? `<span class="status-item encoding-picker" id="encoding-picker">${encodingLabel(tab.encoding, tab.bom)}</span>`
       : ''}
     ${mdParts}
+    ${getBranch() && inOpenFolder(tab.filePath)
+      ? `<span class="status-item status-branch" id="status-branch" title="Git branch of the open folder. Click to compare this file with the last commit (⌥⌘D)">⎇ ${escapeHtml(getBranch()!)}</span>`
+      : ''}
     <div class="status-right">
       <span class="status-item language-picker" id="lang-picker">${tab.language}</span>
     </div>
@@ -314,6 +340,10 @@ function updateStatusBar(): void {
   document.getElementById('status-preview-toggle')?.addEventListener('click', () => {
     togglePreview();
     updateStatusBar();
+  });
+
+  document.getElementById('status-branch')?.addEventListener('click', () => {
+    void showChanges(tab);
   });
 
   document.getElementById('status-outline-toggle')?.addEventListener('click', () => {
@@ -415,6 +445,15 @@ function showAboutDialog(version: string) {
     case 'open_folder':
       void pickFolder();
       break;
+    case 'open_url':
+      showOpenUrlDialog();
+      break;
+    case 'forward_port':
+      void showPortsDialog();
+      break;
+    case 'open_remote':
+      void showOpenRemoteDialog();
+      break;
     case 'close_folder':
       closeFolder();
       break;
@@ -440,6 +479,9 @@ function showAboutDialog(version: string) {
       // In the split pane, Close closes the pane rather than a tab.
       if (isSideFocused()) closeSplit();
       else closeTab();
+      break;
+    case 'show_changes':
+      void showChanges(getFocusedTab());
       break;
     case 'split_editor':
       toggleSplit();
@@ -649,7 +691,7 @@ async function unlockTabById(tabId: string): Promise<void> {
       const content = snapshot
         ? await decryptText(snapshot, password)
         : tab.filePath
-          ? await decryptText(await readTextFile(tab.filePath), password)
+          ? await decryptText(await invoke<string>('read_file_text', { path: tab.filePath }), password)
           : '';
       lockManager.unlockTab(tab.id, password);
       tab.model.setValue(content);
@@ -692,7 +734,7 @@ async function unlockActiveTab(): Promise<void> {
       if (password === null) return; // user cancelled
 
       try {
-        const raw = await readTextFile(tab.filePath);
+        const raw = await invoke<string>('read_file_text', { path: tab.filePath });
         const content = await decryptText(raw, password);
         lockManager.unlockTab(tab.id, password);
         tab.model.setValue(content);
