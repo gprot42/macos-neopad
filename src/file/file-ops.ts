@@ -28,6 +28,8 @@ import { promptPassword, promptNewPassword } from '../crypto/password-dialog';
 import { lockManager } from '../crypto/lock-manager';
 import { trackSave, confirmOverwrite } from './disk-watch';
 import { isRemotePath } from '../remote/paths';
+import { settingsStore } from '../settings/settings-store';
+import type * as monaco from 'monaco-editor';
 
 // Track which tabs are .docx files so we know to save back as docx
 const docxTabs = new Set<string>();
@@ -713,7 +715,36 @@ export async function openFile(): Promise<void> {
 }
 
 /** Save a tab (the active one by default). Resolves to whether it was saved. */
-export async function saveFile(target?: Tab): Promise<boolean> {
+/**
+ * Settings → "on save" tidying: trailing whitespace and the final line
+ * break. Done as an ordinary edit, so it can be undone. An automatic save
+ * leaves the text alone: tidying the line being typed on would fight the
+ * person typing it.
+ */
+function tidyForSave(tab: Tab, automatic: boolean): void {
+  const { trimTrailingWhitespace, insertFinalNewline } = settingsStore.get();
+  if (automatic || (!trimTrailingWhitespace && !insertFinalNewline)) return;
+  const model = tab.model;
+  const edits: { range: monaco.IRange; text: string }[] = [];
+  const lines = model.getLineCount();
+  // Two trailing spaces are a line break in Markdown: leave those files' line ends alone.
+  if (trimTrailingWhitespace && tab.language !== 'markdown') {
+    for (let n = 1; n <= lines; n++) {
+      const text = model.getLineContent(n);
+      const keep = text.replace(/[ \t]+$/, '').length;
+      if (keep < text.length) {
+        edits.push({ range: { startLineNumber: n, startColumn: keep + 1, endLineNumber: n, endColumn: text.length + 1 }, text: '' });
+      }
+    }
+  }
+  if (insertFinalNewline && model.getLineContent(lines) !== '') {
+    const end = model.getLineMaxColumn(lines);
+    edits.push({ range: { startLineNumber: lines, startColumn: end, endLineNumber: lines, endColumn: end }, text: model.getEOL() });
+  }
+  if (edits.length) model.pushEditOperations(null, edits, () => null);
+}
+
+export async function saveFile(target?: Tab, automatic = false): Promise<boolean> {
   const tab = target ?? getActiveTab();
   if (!tab) return false;
 
@@ -736,6 +767,7 @@ export async function saveFile(target?: Tab): Promise<boolean> {
           await saveMarkdownAsDocx(filePath, tab.model.getValue());
           markClean(tab.id);
         } else {
+          tidyForSave(tab, automatic);
           await writeText(filePath, tab.model.getValue(), tab.encoding, tab.bom);
           markClean(tab.id);
         }
@@ -866,6 +898,7 @@ export async function saveFileAs(target?: Tab): Promise<boolean> {
         updateTabInfo(tab.id, filePath, lang);
         markClean(tab.id);
       } else {
+        tidyForSave(tab, false);
         await writeText(filePath, tab.model.getValue(), tab.encoding, tab.bom);
         markDocxTab(tab.id, false);
         const lang = detectLanguage(filePath);

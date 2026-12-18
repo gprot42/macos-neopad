@@ -2,10 +2,14 @@ import { getTabs, getActiveId, addTab, setActive, onTabsChange } from '../tabs/t
 import { setEditorModel, getEditor } from '../editor/editor-manager';
 import { isNeoFile } from '../crypto/crypto-manager';
 import { lockManager } from '../crypto/lock-manager';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { closeAll } from '../tabs/tab-store';
 import { log } from '../utils/logger';
 
 const STORAGE_KEY = 'neopad-session';
 const SAVE_INTERVAL_MS = 1000;
+/** When the session was last stored here; outlives `clearSession`. */
+const STAMP_KEY = 'neopad-session-stamp';
 
 interface SavedTab {
   id: string;
@@ -66,9 +70,22 @@ function serializeSession(slim = false): SavedSession {
 
 let warnedFull = false;
 
-function saveSession(): void {
+/** Store the session; returns it in full (whatever fitted in the storage). */
+function saveSession(): string {
+  const session = serializeSession();
+  const full = JSON.stringify(session);
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeSession()));
+    localStorage.setItem(STAMP_KEY, String(session.timestamp));
+  } catch {
+    // Without the stamp the quit copy merely looks newer than it is.
+  }
+  storeSession(full);
+  return full;
+}
+
+function storeSession(full: string): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, full);
     return;
   } catch {
     // Too much open text for the storage: fall through.
@@ -113,8 +130,41 @@ export function restoreSession(): boolean {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return false;
+    return restoreFrom(JSON.parse(raw));
+  } catch {
+    return false;
+  }
+}
 
+/**
+ * Quitting hands the open tabs to the app, which writes them to a file
+ * before it exits (the storage used above may not reach the disk in that
+ * last moment). If that file is newer than what the storage remembers, the
+ * storage missed the end of the last session: use the file instead.
+ */
+export async function recoverFromQuitCopy(): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    const raw = await invoke<string | null>('recovery_read');
+    if (!raw) return;
     const session: SavedSession = JSON.parse(raw);
+    const stamp = Number(localStorage.getItem(STAMP_KEY) ?? 0);
+    if (!session.tabs?.length || !(session.timestamp > stamp)) return;
+    log.warn('session: storage missed the last quit (', stamp, '<', session.timestamp, '); restoring from the quit copy');
+    closeAll();
+    if (!restoreFrom(session)) {
+      const fresh = addTab();
+      setActive(fresh.id);
+      setEditorModel(fresh.model);
+    }
+    saveSession();
+  } catch (err) {
+    log.error('session: could not read the quit copy:', err instanceof Error ? err.message : String(err));
+  }
+}
+
+function restoreFrom(session: SavedSession): boolean {
+  try {
     if (!session.tabs || session.tabs.length === 0) return false;
 
     let restoredCount = 0;
@@ -210,4 +260,17 @@ export function startSessionAutoSave(): void {
   window.addEventListener('beforeunload', () => {
     saveSession();
   });
+
+  // Quit (menu, ⌘Q, closing the window): the app asks for the tabs as they
+  // are this instant and exits once it has them.
+  (window as unknown as { __beforeQuit: () => void }).__beforeQuit = () => {
+    let session: string | null = null;
+    try {
+      if (saveTimer) clearTimeout(saveTimer);
+      session = saveSession();
+    } catch (err) {
+      log.error('session: could not save at quit:', err instanceof Error ? err.message : String(err));
+    }
+    void invoke('quit_now', { session });
+  };
 }

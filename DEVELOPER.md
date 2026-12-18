@@ -135,7 +135,8 @@ src/
     diff-view.ts             # Show Changes: last commit beside the current text
     panel.ts                 # Git view of the sidebar: stage, commit, discard, branches
   commands/
-    palette.ts               # Command palette (the command list itself is in main.ts)
+    palette.ts               # Command palette
+    shortcuts.ts             # Menu commands and their shortcuts; the Keyboard Shortcuts dialog
     quick-open.ts            # Go to File palette
   markdown/
     preview.ts               # Live Markdown preview pane

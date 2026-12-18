@@ -3,6 +3,11 @@ import { disableTerminalFeature } from '../terminal/terminal-panel';
 import { getPluginThemes, selectTheme } from '../plugins/plugin-manager';
 import { openPlugins } from '../plugins/plugins-panel';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { showShortcutsDialog } from '../commands/shortcuts';
+
+function escapeAttr(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
 import { findSyncLocations, getSyncStatus, onSyncChange, setSyncFolder, syncNow } from './sync';
 
 let isOpen = false;
@@ -39,6 +44,59 @@ export function openSettings(): void {
     <div class="settings-section">
       <label>Font Size</label>
       <input type="number" id="setting-font-size" min="8" max="48" value="${settings.fontSize}" />
+    </div>
+
+    <div class="settings-section">
+      <label>Font</label>
+      <div class="settings-row">
+        <input type="text" id="setting-font-family" list="setting-font-list" placeholder="Default (SF Mono)" value="${escapeAttr(settings.fontFamily)}" spellcheck="false" />
+        <datalist id="setting-font-list">
+          <option value="SF Mono"></option>
+          <option value="Menlo"></option>
+          <option value="Monaco"></option>
+          <option value="JetBrains Mono"></option>
+          <option value="Fira Code"></option>
+          <option value="Courier New"></option>
+          <option value="Helvetica Neue"></option>
+        </datalist>
+      </div>
+      <p class="settings-hint">Any font installed on this Mac. Leave empty for the default.</p>
+    </div>
+
+    <div class="settings-section">
+      <label>Line Height</label>
+      <select id="setting-line-height">
+        ${[[0, 'Default'], [1.2, 'Compact (1.2)'], [1.4, 'Normal (1.4)'], [1.6, 'Relaxed (1.6)'], [1.8, 'Loose (1.8)'], [2, 'Double (2.0)']]
+          .map(([v, name]) => `<option value="${v}" ${settings.lineHeight === v ? 'selected' : ''}>${name}</option>`)
+          .join('')}
+      </select>
+    </div>
+
+    <div class="settings-section">
+      <label>Editor</label>
+      ${[
+        ['setting-line-numbers', settings.lineNumbers, 'Line numbers'],
+        ['setting-highlight-line', settings.highlightCurrentLine, 'Highlight the current line'],
+        ['setting-indent-guides', settings.indentGuides, 'Indent guides'],
+        ['setting-whitespace', settings.renderWhitespace === 'all', 'Show spaces and tabs'],
+        ['setting-minimap', settings.minimap, 'Minimap'],
+      ]
+        .map(
+          ([id, on, text]) => `<label class="settings-check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} style="width: auto; margin: 0;" /> ${text}</label>`,
+        )
+        .join('')}
+    </div>
+
+    <div class="settings-section">
+      <label>When Saving</label>
+      <label class="settings-check"><input type="checkbox" id="setting-trim-whitespace" ${settings.trimTrailingWhitespace ? 'checked' : ''} style="width: auto; margin: 0;" /> Remove spaces at the ends of lines</label>
+      <label class="settings-check"><input type="checkbox" id="setting-final-newline" ${settings.insertFinalNewline ? 'checked' : ''} style="width: auto; margin: 0;" /> End the file with a line break</label>
+      <p class="settings-hint">Not applied by Auto Save, and line ends are left alone in Markdown, where two spaces mean a line break.</p>
+    </div>
+
+    <div class="settings-section">
+      <label>Keyboard Shortcuts</label>
+      <button type="button" class="settings-link-btn" id="setting-shortcuts">Change Keyboard Shortcuts…</button>
     </div>
 
     <div class="settings-section">
@@ -197,6 +255,25 @@ export function openSettings(): void {
       settingsStore.update({ tabSize: parseInt(btn.getAttribute('data-tab')!, 10) });
     });
   });
+
+  const fontInput = panel.querySelector<HTMLInputElement>('#setting-font-family')!;
+  fontInput.addEventListener('change', () => settingsStore.update({ fontFamily: fontInput.value.trim() }));
+  panel.querySelector('#setting-line-height')!.addEventListener('change', (e) => {
+    settingsStore.update({ lineHeight: Number((e.target as HTMLSelectElement).value) || 0 });
+  });
+  const check = (id: string, apply: (on: boolean) => Partial<Settings>): void => {
+    panel.querySelector(`#${id}`)!.addEventListener('change', (e) => {
+      settingsStore.update(apply((e.target as HTMLInputElement).checked));
+    });
+  };
+  check('setting-line-numbers', (on) => ({ lineNumbers: on }));
+  check('setting-highlight-line', (on) => ({ highlightCurrentLine: on }));
+  check('setting-indent-guides', (on) => ({ indentGuides: on }));
+  check('setting-whitespace', (on) => ({ renderWhitespace: on ? 'all' : 'selection' }));
+  check('setting-minimap', (on) => ({ minimap: on }));
+  check('setting-trim-whitespace', (on) => ({ trimTrailingWhitespace: on }));
+  check('setting-final-newline', (on) => ({ insertFinalNewline: on }));
+  panel.querySelector('#setting-shortcuts')!.addEventListener('click', () => showShortcutsDialog());
 
   panel.querySelector('#setting-auto-save')!.addEventListener('change', (e) => {
     settingsStore.update({ autoSave: (e.target as HTMLSelectElement).value as 'off' | 'afterDelay' | 'onFocusChange' });

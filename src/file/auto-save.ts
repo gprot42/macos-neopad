@@ -47,7 +47,7 @@ async function save(tab: Tab): Promise<void> {
   const version = tab.model.getAlternativeVersionId();
   let ok = false;
   try {
-    ok = await saveFile(tab);
+    ok = await saveFile(tab, true);
   } catch (err) {
     log.error('auto-save: failed:', err instanceof Error ? err.message : String(err));
   }

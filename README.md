@@ -36,6 +36,7 @@ The app is signed and notarized by Apple. It is built for Apple Silicon Macs.
 - Coloured bars beside lines that differ from the last commit, updated as you type
 - **Show Changes** (⌥⌘D): the last commit beside the current text
 - **Source Control view** (⌃⇧G): stage and unstage files, commit, discard a file's changes, switch branch and create a branch. Anything destructive asks first
+- **Push, pull and fetch**, with the number of commits waiting each way; **stash** to put changes aside and bring them back
 
 ### Remote work over SSH
 
@@ -61,7 +62,7 @@ The app is signed and notarized by Apple. It is built for Apple Silicon Macs.
 
 - **External change detection**: a file changed by another program reloads on its own, or offers a choice if you have unsaved edits
 - **Auto Save** (Settings): off, after you stop typing, or when you switch tab or app
-- **Session recovery**: every open tab, including unsaved text, is restored on the next launch
+- **Session recovery**: every open tab, including unsaved text, is restored on the next launch, and quitting saves the very latest text first
 - **Encrypted notes**: save a tab as a password-protected `.neo` file, lock tabs, and auto-lock after inactivity
 
 ### Customising
@@ -69,7 +70,10 @@ The app is signed and notarized by Apple. It is built for Apple Silicon Macs.
 - Four built-in themes: Light, Dark, Tokyo Night and Mariana
 - **Plugins** (⇧⌘X): install VS Code extensions from a `.vsix` file or Open VSX. NeoPad uses their themes, syntax grammars, snippets and language settings, and never runs extension code
 - **Settings sync between Macs**: preferences and plugins kept in step through iCloud Drive, Google Drive, Dropbox, OneDrive or any folder you choose
-- Font size, indentation, wrap column and **Stay on Top** (⌃⌘T)
+- **Editor settings**: font and size, line height, line numbers, minimap, visible whitespace, indent guides, indentation and wrap column
+- **On save**: optionally trim trailing whitespace and end the file with a line break
+- **Keyboard shortcuts**: rebind any menu command (Settings → Change Keyboard Shortcuts…)
+- **Stay on Top** (⌃⌘T)
 
 ### macOS integration
 

@@ -16,6 +16,9 @@ export type FileStatus = 'M' | 'A' | 'D' | 'R' | 'U' | 'C';
 interface GitStatus {
   branch: string;
   head: string;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
   files: Change[];
 }
 
@@ -56,6 +59,11 @@ export function getBranch(): string | null {
 /** Identifies the last commit; changes on commit, checkout or pull. */
 export function getHead(): string | null {
   return status ? status.head : null;
+}
+
+/** Where the branch stands against the one it pushes to (as of the last fetch). */
+export function getSyncState(): { upstream: string | null; ahead: number; behind: number } {
+  return { upstream: status?.upstream ?? null, ahead: status?.ahead ?? 0, behind: status?.behind ?? 0 };
 }
 
 /** Every changed file in the repository of the open folder. */

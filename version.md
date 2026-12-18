@@ -1,9 +1,17 @@
 # NeoPad Version
 
 ## Current Version
-0.0.7
+0.0.8
 
 ## Changelog
+
+#### 0.0.8 (2026-12-18)
+- **Git push, pull and fetch** in the Source Control view, with the number of commits waiting each way shown on the buttons and beside the branch in the status bar. The first push of a branch sets where it pushes to. Pull only fast-forwards: if both sides have moved on it says so and leaves the merge to you
+- **Stash**: put all uncommitted changes aside and bring them back later (Stash / Restore Stash in the Source Control view)
+- **Editor settings**: font, line height, line numbers, current-line highlight, indent guides, visible spaces and tabs, minimap
+- **When saving**: optionally remove spaces at the ends of lines and end the file with a line break (not applied by Auto Save; line ends are left alone in Markdown)
+- **Keyboard shortcuts** (Settings → Change Keyboard Shortcuts…, or *Keyboard Shortcuts* in the Command Palette): click a command's shortcut and press new keys, ⌫ to remove it, ↺ to restore the default. A shortcut already in use is refused with the name of what uses it
+- **Quit safety**: quitting (⌘Q, the menu, or closing the window) now hands the open tabs, unsaved text included, to the app before it exits, so the last moments of typing are no longer at risk. Quit is never held up for more than a moment
 
 #### 0.0.7 (2026-12-18)
 - **Replace in Files**: the Find in Files sidebar (⇧⌘F) has a *Replace with…* field. *Replace All* changes every match in the files listed, and the ⇄ button on a file changes just that file. It asks first, keeps each file's encoding and line endings, leaves files with unsaved edits alone, and in regular-expression mode `$1` stands for a capture group

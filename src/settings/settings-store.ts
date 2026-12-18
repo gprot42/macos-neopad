@@ -10,6 +10,22 @@ export interface Settings {
   insertSpaces: boolean;
   /** Save files on their own: after a pause in typing, or on switching away. */
   autoSave: 'off' | 'afterDelay' | 'onFocusChange';
+  /** CSS font list for the editor; '' = the built-in default. */
+  fontFamily: string;
+  /** Line height as a multiple of the font size; 0 = the editor's default. */
+  lineHeight: number;
+  lineNumbers: boolean;
+  minimap: boolean;
+  /** Show spaces and tabs: only in the selection, or everywhere. */
+  renderWhitespace: 'selection' | 'all';
+  indentGuides: boolean;
+  highlightCurrentLine: boolean;
+  /** On save: remove spaces and tabs at the ends of lines. */
+  trimTrailingWhitespace: boolean;
+  /** On save: make sure the file ends with a line break. */
+  insertFinalNewline: boolean;
+  /** Keyboard shortcuts changed from their defaults, by menu command id ('' = none). */
+  shortcuts: Record<string, string>;
   restoreWindowPosition: boolean;
   /** Keep the window above other apps' windows (View → Stay on Top) */
   stayOnTop: boolean;
@@ -42,6 +58,16 @@ const defaults: Settings = {
   tabSize: 2,
   insertSpaces: true,
   autoSave: 'off',
+  fontFamily: '',
+  lineHeight: 0,
+  lineNumbers: true,
+  minimap: false,
+  renderWhitespace: 'selection',
+  indentGuides: true,
+  highlightCurrentLine: true,
+  trimTrailingWhitespace: false,
+  insertFinalNewline: false,
+  shortcuts: {},
   restoreWindowPosition: true,
   stayOnTop: false,
   autoLockEnabled: false,

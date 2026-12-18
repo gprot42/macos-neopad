@@ -1303,3 +1303,84 @@ html, body {
   flex: 1;
   min-height: 0;
 }
+
+/* Settings: editor toggles */
+.settings-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  cursor: pointer;
+  font-weight: normal;
+}
+
+/* Keyboard Shortcuts dialog */
+.shortcuts-box {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.shortcuts-list {
+  max-height: min(380px, calc(100vh - 320px));
+  margin-top: 8px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 4px;
+  border-radius: 4px;
+}
+
+.shortcut-row:hover {
+  background: var(--btn-hover);
+}
+
+.shortcut-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shortcut-key {
+  flex: none;
+  min-width: 96px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.shortcut-key.changed {
+  border-color: var(--accent);
+}
+
+.shortcut-key.recording {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.shortcut-reset {
+  flex: none;
+  width: 24px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.shortcut-reset:hover {
+  background: var(--btn-hover);
+  opacity: 1;
+}

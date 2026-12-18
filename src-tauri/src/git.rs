@@ -34,6 +34,12 @@ pub struct GitStatus {
     branch: String,
     /// Changes whenever HEAD moves (commit, checkout, pull).
     head: String,
+    /// The branch this one pushes to and pulls from, e.g. `origin/main`.
+    upstream: Option<String>,
+    /// Commits here that the upstream does not have, and the reverse (as of
+    /// the last fetch).
+    ahead: u32,
+    behind: u32,
     files: Vec<FileStatus>,
 }
 
@@ -89,6 +95,7 @@ fn run_git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
 /// to the top of the work tree into the form the frontend uses.
 fn parse_status(out: &[u8], head: &str, to_path: impl Fn(&str) -> String) -> GitStatus {
     let mut branch = String::new();
+    let (mut upstream, mut ahead, mut behind) = (None, 0, 0);
     let mut files = Vec::new();
     let mut fields = out.split(|&b| b == 0).filter(|f| !f.is_empty());
     while let Some(field) = fields.next() {
@@ -99,7 +106,20 @@ fn parse_status(out: &[u8], head: &str, to_path: impl Fn(&str) -> String) -> Git
             } else if header.starts_with("HEAD (no branch)") {
                 format!("detached at {}", head.get(..7).unwrap_or(head))
             } else {
-                header.split("...").next().unwrap_or(header).to_string()
+                // "main...origin/main [ahead 1, behind 2]"
+                let (name, rest) = header.split_once("...").unwrap_or((header.as_ref(), ""));
+                let (up, counts) = rest.split_once(" [").unwrap_or((rest, ""));
+                if !up.is_empty() && !counts.starts_with("gone") {
+                    upstream = Some(up.to_string());
+                    for part in counts.trim_end_matches(']').split(", ") {
+                        if let Some(n) = part.strip_prefix("ahead ") {
+                            ahead = n.parse().unwrap_or(0);
+                        } else if let Some(n) = part.strip_prefix("behind ") {
+                            behind = n.parse().unwrap_or(0);
+                        }
+                    }
+                }
+                name.to_string()
             };
             continue;
         }
@@ -128,7 +148,7 @@ fn parse_status(out: &[u8], head: &str, to_path: impl Fn(&str) -> String) -> Git
             unstaged: status == 'C' || y != ' ',
         });
     }
-    GitStatus { branch, head: head.to_string(), files }
+    GitStatus { branch, head: head.to_string(), upstream, ahead, behind, files }
 }
 
 fn local_status(root: &str) -> Option<GitStatus> {
@@ -236,6 +256,9 @@ git show "HEAD:./$2" 2>/dev/null"#;
 // started by an explicit click: stage, unstage, discard, commit, switch
 // branch, new branch.
 
+/// Longest any one git command may take (a push or pull of a large change).
+const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+
 /// The message git gave, without the noise around it.
 fn git_error(output: &str) -> String {
     let lines: Vec<&str> = output
@@ -272,15 +295,36 @@ printf '%s\n%s' "$?" "$out""#;
         return if code == "0" { Ok(text.to_string()) } else { Err(git_error(text)) };
     }
     let git = local_git().ok_or("Git is not installed on this Mac")?;
-    let out = Command::new(git)
+    let child = Command::new(git)
         .arg("-C")
         .arg(root)
         .args(["-c", "core.quotePath=false"])
         .args(args)
+        // Nothing here can answer a question: a server wanting a password
+        // must fail with its message rather than wait for ever.
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("Cannot run git: {e}"))?;
+    // A network that has gone quiet must not hold the Git view up for ever.
+    let pid = child.id();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let timed_out = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = timed_out.clone();
+    std::thread::spawn(move || {
+        if done_rx.recv_timeout(GIT_TIMEOUT).is_err() {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = Command::new("/bin/kill").arg(pid.to_string()).status();
+        }
+    });
+    let out = child.wait_with_output();
+    let _ = done_tx.send(());
+    let out = out.map_err(|e| format!("Cannot run git: {e}"))?;
+    if timed_out.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("Git did not finish in time; check the network connection".into());
+    }
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -407,6 +451,67 @@ pub async fn git_switch(root: String, branch: String, create: bool) -> Result<()
     .await
 }
 
+/// `fetch`: learn what the server has. `pull`: bring the branch up to date,
+/// only when that needs no merge. `push`: send commits, setting where the
+/// branch pushes to the first time.
+#[tauri::command]
+pub async fn git_sync(root: String, action: String) -> Result<(), String> {
+    remote::blocking(move || {
+        match action.as_str() {
+            "fetch" => git_in(&root, &["fetch", "--prune", "--quiet"]),
+            "pull" => git_in(&root, &["pull", "--ff-only", "--quiet"]).map_err(|e| {
+                if e.contains("fast-forward") || e.contains("divergent") {
+                    "This branch and the server's have both moved on, so they need merging. Do that in the terminal (git pull)".into()
+                } else {
+                    e
+                }
+            }),
+            "push" => {
+                if git_in(&root, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok() {
+                    git_in(&root, &["push", "--quiet"])
+                } else {
+                    // First push of this branch: say where it goes.
+                    let branch = git_in(&root, &["symbolic-ref", "--short", "-q", "HEAD"])
+                        .map_err(|_| "No branch is checked out, so there is nothing to push".to_string())?;
+                    let remotes = git_in(&root, &["remote"])?;
+                    let remotes: Vec<&str> = remotes.lines().filter(|l| !l.is_empty()).collect();
+                    let to = match remotes.as_slice() {
+                        [] => return Err("This repository has no remote to push to".into()),
+                        [only] => *only,
+                        many if many.contains(&"origin") => "origin",
+                        _ => return Err("This repository has several remotes; push from the terminal to choose one".into()),
+                    };
+                    git_in(&root, &["push", "--quiet", "-u", to, branch.trim()])
+                }
+            }
+            _ => Err("Unknown action".into()),
+        }
+        .map(|_| ())
+    })
+    .await
+}
+
+/// Put uncommitted changes aside (`pop` false) or bring the most recent
+/// ones back (`pop` true).
+#[tauri::command]
+pub async fn git_stash(root: String, pop: bool) -> Result<(), String> {
+    remote::blocking(move || {
+        let args: &[&str] = if pop {
+            &["stash", "pop", "--quiet"]
+        } else {
+            &["stash", "push", "--include-untracked", "--quiet"]
+        };
+        git_in(&root, args).map(|_| ())
+    })
+    .await
+}
+
+/// How many sets of changes are put aside.
+#[tauri::command]
+pub async fn git_stash_count(root: String) -> Result<usize, String> {
+    remote::blocking(move || Ok(git_in(&root, &["stash", "list"])?.lines().count())).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,6 +549,14 @@ mod tests {
                 (true, true),   // "MM"
             ]
         );
+        assert_eq!((s.upstream.as_deref(), s.ahead, s.behind), (Some("origin/main"), 1, 0));
+        let s = parse_status(b"## topic/x...up/topic/x [ahead 3, behind 12]\0", "h", |p| p.into());
+        assert_eq!((s.branch.as_str(), s.upstream.as_deref(), s.ahead, s.behind), ("topic/x", Some("up/topic/x"), 3, 12));
+        let s = parse_status(b"## main...origin/main\0", "h", |p| p.into());
+        assert_eq!((s.upstream.as_deref(), s.ahead, s.behind), (Some("origin/main"), 0, 0));
+        let s = parse_status(b"## main...origin/main [gone]\0", "h", |p| p.into());
+        assert_eq!((s.branch.as_str(), s.upstream), ("main", None));
+        assert_eq!(parse_status(b"## main\0", "h", |p| p.into()).upstream, None);
         assert_eq!(parse_status(b"## HEAD (no branch)\0", "0123456789", |p| p.into()).branch, "detached at 0123456");
         assert_eq!(parse_status(b"## No commits yet on trunk\0", "", |p| p.into()).branch, "trunk");
     }
@@ -559,6 +672,72 @@ mod tests {
         assert!(state().is_empty());
         assert!(wait(git_discard(r(), vec![format!("{top}/no-such-file")])).is_err());
         assert!(wait(git_stage(r(), vec![])).is_err());
+
+        // Stash: changes (and a new file) go away and come back.
+        assert_eq!(wait(git_stash_count(r())).unwrap(), 0);
+        git_in(root, &["rm", "-q", "--", "b.txt"]).unwrap();
+        wait(git_stash(r(), false)).unwrap();
+        assert!(state().is_empty());
+        assert_eq!(wait(git_stash_count(r())).unwrap(), 1);
+        assert!(wait(git_stash(r(), false)).is_ok()); // nothing to put aside is not an error
+        wait(git_stash(r(), true)).unwrap();
+        assert_eq!(state().len(), 1);
+        assert_eq!(wait(git_stash_count(r())).unwrap(), 0);
+        assert!(wait(git_stash(r(), true)).is_err()); // nothing to bring back
+        wait(git_discard(r(), vec![b.clone()])).unwrap();
+
+        // Push, fetch and pull, against a bare repository standing in for a server.
+        let status = || wait(git_status(r())).unwrap().unwrap();
+        assert!(wait(git_sync(r(), "push".into())).unwrap_err().contains("no remote"));
+        let server = git_in(root, &["rev-parse", "--show-toplevel"]).unwrap().trim().to_string() + "-server.git";
+        let clone = server.replace("-server.git", "-clone");
+        let run = |args: &[&str]| git_in(root, args).unwrap();
+        run(&["init", "-q", "--bare", "-b", "trunk", &server]);
+        run(&["remote", "add", "origin", &server]);
+        assert_eq!(status().upstream, None);
+        wait(git_sync(r(), "push".into())).unwrap(); // first push sets the upstream
+        assert_eq!((status().upstream.as_deref(), status().ahead), (Some("origin/trunk"), 0));
+        run(&["commit", "-q", "--allow-empty", "-m", "local one"]);
+        assert_eq!(status().ahead, 1);
+        wait(git_sync(r(), "push".into())).unwrap();
+        assert_eq!(status().ahead, 0);
+        // Someone else pushes a commit.
+        run(&["clone", "-q", &server, &clone]);
+        git_in(&clone_root(root, &clone), &["-c", "user.name=o", "-c", "user.email=o@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "theirs"]).unwrap();
+        git_in(&clone_root(root, &clone), &["push", "-q"]).unwrap();
+        assert_eq!(status().behind, 0); // not known until fetched
+        wait(git_sync(r(), "fetch".into())).unwrap();
+        assert_eq!(status().behind, 1);
+        wait(git_sync(r(), "pull".into())).unwrap();
+        assert_eq!((status().ahead, status().behind), (0, 0));
+        // Both sides moved: pull refuses rather than merge.
+        git_in(&clone_root(root, &clone), &["-c", "user.name=o", "-c", "user.email=o@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "theirs 2"]).unwrap();
+        git_in(&clone_root(root, &clone), &["push", "-q"]).unwrap();
+        run(&["commit", "-q", "--allow-empty", "-m", "local two"]);
+        wait(git_sync(r(), "fetch".into())).unwrap();
+        assert_eq!((status().ahead, status().behind), (1, 1));
+        assert!(wait(git_sync(r(), "pull".into())).unwrap_err().contains("need merging"));
+        assert!(wait(git_sync(r(), "push".into())).is_err()); // rejected: behind
+        assert!(wait(git_sync(r(), "rebase".into())).is_err());
+        run(&["remote", "remove", "origin"]);
+        let _ = git_in(root, &["--exec-path"]); // (keeps `run` used on every path)
+        cleanup(root, &[&server, &clone]);
+    }
+
+    /// `path` on the same machine as `root`, in the form `git_in` takes.
+    fn clone_root(root: &str, path: &str) -> String {
+        if remote::is_remote(root) {
+            remote::parse(root).unwrap().url_for(path)
+        } else {
+            path.to_string()
+        }
+    }
+
+    fn cleanup(_root: &str, paths: &[&str]) {
+        // Local and "remote" tests both run on this machine.
+        for p in paths {
+            let _ = std::fs::remove_dir_all(p);
+        }
     }
 
     /// Needs an SSH server reaching this machine; see remote.rs (run with

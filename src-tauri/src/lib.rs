@@ -175,6 +175,95 @@ fn set_stay_on_top(app: tauri::AppHandle, on: bool) {
     apply_stay_on_top(&app, on);
 }
 
+/// Find a menu item anywhere in the menu bar and set its shortcut.
+fn set_accelerator_in(items: Vec<tauri::menu::MenuItemKind<tauri::Wry>>, id: &str, accel: Option<&str>) -> Option<Result<(), String>> {
+    use tauri::menu::MenuItemKind;
+    for item in items {
+        match item {
+            MenuItemKind::MenuItem(i) if i.id().0 == id => {
+                return Some(i.set_accelerator(accel).map_err(|e| e.to_string()));
+            }
+            MenuItemKind::Check(i) if i.id().0 == id => {
+                return Some(i.set_accelerator(accel).map_err(|e| e.to_string()));
+            }
+            MenuItemKind::Submenu(sub) => {
+                if let Some(done) = sub.items().ok().and_then(|inner| set_accelerator_in(inner, id, accel)) {
+                    return Some(done);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Give menu commands the keyboard shortcuts the user chose (Settings →
+/// Keyboard Shortcuts). `None` or an empty string removes a shortcut.
+/// Returns the ids whose shortcut could not be set.
+#[tauri::command]
+fn set_menu_shortcuts(app: tauri::AppHandle, shortcuts: std::collections::HashMap<String, Option<String>>) -> Vec<String> {
+    let mut failed = Vec::new();
+    for (id, accel) in shortcuts {
+        let accel = accel.as_deref().filter(|a| !a.is_empty());
+        let items = app.menu().and_then(|m| m.items().ok()).unwrap_or_default();
+        match set_accelerator_in(items, &id, accel) {
+            Some(Ok(())) => {}
+            _ => failed.push(id),
+        }
+    }
+    failed
+}
+
+fn recovery_file(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    Some(app.path().app_data_dir().ok()?.join("quit-session.json"))
+}
+
+/// Quit, giving the window a moment to hand over the open tabs first (see
+/// `quit_now`). Quit is never held up for long: if the window does not
+/// answer, the app exits anyway, and a second request exits at once.
+fn request_quit(app: &tauri::AppHandle) {
+    static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if QUITTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        std::process::exit(0);
+    }
+    let asked = app
+        .get_webview_window("main")
+        .is_some_and(|w| w.eval("window.__beforeQuit ? window.__beforeQuit() : window.__TAURI_INTERNALS__.invoke('quit_now', { session: null })").is_ok());
+    if !asked {
+        std::process::exit(0);
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        std::process::exit(0);
+    });
+}
+
+/// The window's answer to `request_quit`: the open tabs, unsaved text
+/// included, as of this instant. Written to a file before exiting, because
+/// the web view's own storage may not reach the disk in time.
+#[tauri::command]
+fn quit_now(app: tauri::AppHandle, session: Option<String>) {
+    if let (Some(text), Some(path)) = (session, recovery_file(&app)) {
+        let tmp = path.with_extension("json.tmp");
+        let written = path
+            .parent()
+            .map(std::fs::create_dir_all)
+            .transpose()
+            .and_then(|_| std::fs::write(&tmp, text))
+            .and_then(|_| std::fs::rename(&tmp, &path));
+        if let Err(e) = written {
+            eprintln!("[NeoPad] could not write {}: {e}", path.display());
+        }
+    }
+    std::process::exit(0);
+}
+
+/// The tabs handed over at the last quit, if any.
+#[tauri::command]
+fn recovery_read(app: tauri::AppHandle) -> Option<String> {
+    std::fs::read_to_string(recovery_file(&app)?).ok()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -234,6 +323,12 @@ pub fn run() {
             git::git_commit,
             git::git_branches,
             git::git_switch,
+            git::git_sync,
+            git::git_stash,
+            git::git_stash_count,
+            set_menu_shortcuts,
+            quit_now,
+            recovery_read,
             project::project_replace
         ])
         .setup(|app| {
@@ -505,8 +600,8 @@ pub fn run() {
             app.on_menu_event(move |app_handle, event| {
                 let id = event.id().0.as_str();
                 if id == "quit" {
-                    // Force quit — std::process::exit ensures immediate shutdown
-                    std::process::exit(0);
+                    request_quit(app_handle);
+                    return;
                 }
                 if id == "about" {
                     if let Some(window) = app_handle.get_webview_window("main") {
@@ -594,7 +689,7 @@ pub fn run() {
                 }
                 tauri::RunEvent::WindowEvent {
                     label,
-                    event: tauri::WindowEvent::CloseRequested { .. },
+                    event: tauri::WindowEvent::CloseRequested { api, .. },
                     ..
                 } => {
                     // Only exit when the main window is closed.
@@ -602,10 +697,40 @@ pub fn run() {
                     // CloseRequested should not terminate the application.
                     if label == "main" {
                         eprintln!("[NeoPad] main window CloseRequested — exiting");
-                        std::process::exit(0);
+                        // Keep the window for the moment it takes to hand
+                        // over its tabs; request_quit exits either way.
+                        api.prevent_close();
+                        request_quit(app_handle);
                     }
                 }
                 _ => {}
             }
         });
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    /// Every key the Keyboard Shortcuts dialog can record (see
+    /// `shortcutFromEvent` in src/commands/shortcuts.ts) must be one the
+    /// menu understands, with the modifier names the dialog writes.
+    #[test]
+    fn menu_accepts_recorded_shortcuts() {
+        let mut keys: Vec<String> = ('A'..='Z').map(String::from).collect();
+        keys.extend(('0'..='9').map(String::from));
+        keys.extend((1..=19).map(|n| format!("F{n}")));
+        for k in ["`", "\\", ",", ".", "/", "-", "=", "[", "]", ";", "'", "Enter", "Space", "Up", "Down", "Left", "Right"] {
+            keys.push(k.to_string());
+        }
+        for key in &keys {
+            for mods in ["Cmd+", "Ctrl+", "Ctrl+Alt+Shift+Cmd+", "Alt+Cmd+", "Shift+Cmd+", "Ctrl+Cmd+"] {
+                let text = format!("{mods}{key}");
+                assert!(text.parse::<muda::accelerator::Accelerator>().is_ok(), "{text}");
+            }
+        }
+        // The defaults, as the menu is built with them.
+        for text in ["CmdOrCtrl+Shift+P", "Ctrl+`", "CmdOrCtrl+\\", "CmdOrCtrl+,", "Cmd+Ctrl+T", "CmdOrCtrl+Alt+Shift+O"] {
+            assert!(text.parse::<muda::accelerator::Accelerator>().is_ok(), "{text}");
+        }
+        assert!("F5".parse::<muda::accelerator::Accelerator>().is_ok());
+    }
 }

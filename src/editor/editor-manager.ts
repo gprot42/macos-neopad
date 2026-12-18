@@ -5,7 +5,7 @@ import cssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker';
 import htmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker';
 import tsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
 import { registerThemes, resolveMonacoTheme } from './themes';
-import { settingsStore } from '../settings/settings-store';
+import { settingsStore, type Settings } from '../settings/settings-store';
 import type { Tab } from '../tabs/tab-store';
 import { restoreHighlights, clearDecorations } from './text-highlight';
 
@@ -47,6 +47,34 @@ export function createSecondaryEditor(container: HTMLElement): monaco.editor.ISt
   return createEditor(container);
 }
 
+export const DEFAULT_FONT_FAMILY = "'SF Mono', 'Fira Code', 'JetBrains Mono', Menlo, Monaco, 'Courier New', monospace";
+
+/** A font name as CSS takes it: quoted if it needs it, never anything else. */
+function cssFontList(family: string): string {
+  const names = family
+    .split(',')
+    .map((n) => n.trim().replace(/^['"]|['"]$/g, '').replace(/[^\w .\-]/g, ''))
+    .filter(Boolean)
+    .map((n) => (/^[a-z-]+$/.test(n) ? n : `'${n}'`));
+  // The default list stays behind the choice, in case it is not installed.
+  return names.length ? `${names.join(', ')}, ${DEFAULT_FONT_FAMILY}` : DEFAULT_FONT_FAMILY;
+}
+
+/** The editor options that come from Settings → Editor. */
+export function displayOptions(settings: Settings): monaco.editor.IEditorOptions {
+  const guides = settings.indentGuides;
+  return {
+    fontFamily: cssFontList(settings.fontFamily),
+    // Monaco reads a small number as a multiple of the font size, 0 as "default".
+    lineHeight: settings.lineHeight >= 1 && settings.lineHeight <= 3 ? settings.lineHeight : 0,
+    lineNumbers: settings.lineNumbers ? 'on' : 'off',
+    minimap: { enabled: settings.minimap },
+    renderWhitespace: settings.renderWhitespace,
+    guides: { indentation: guides, highlightActiveIndentation: guides },
+    renderLineHighlight: settings.highlightCurrentLine ? 'line' : 'none',
+  };
+}
+
 function createEditor(container: HTMLElement): monaco.editor.IStandaloneCodeEditor {
   const settings = settingsStore.get();
   const monacoTheme = resolveMonacoTheme(settings.theme);
@@ -56,9 +84,7 @@ function createEditor(container: HTMLElement): monaco.editor.IStandaloneCodeEdit
     language: 'plaintext',
     theme: monacoTheme,
     fontSize: settings.fontSize,
-    fontFamily: "'SF Mono', 'Fira Code', 'JetBrains Mono', Menlo, Monaco, 'Courier New', monospace",
-    lineNumbers: 'on',
-    minimap: { enabled: false },
+    ...displayOptions(settings),
     wordWrap: settings.wordWrap as 'off' | 'on' | 'wordWrapColumn' | 'bounded',
     wordWrapColumn: settings.wordWrapColumn,
     scrollBeyondLastLine: false,
@@ -66,7 +92,6 @@ function createEditor(container: HTMLElement): monaco.editor.IStandaloneCodeEdit
     tabSize: settings.tabSize,
     insertSpaces: settings.insertSpaces,
     detectIndentation: false,
-    renderWhitespace: 'selection',
     smoothScrolling: true,
     cursorSmoothCaretAnimation: 'on',
     padding: { top: 8 },

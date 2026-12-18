@@ -3,7 +3,7 @@ import './styles/main.css';
 import './styles/markdown.css';
 import './styles/plugins.css';
 import './styles/project.css';
-import { initEditor, updateEditorOptions, setEditorModel, getEditor, initTabLookup, setEditorIndentation } from './editor/editor-manager';
+import { initEditor, updateEditorOptions, displayOptions, setEditorModel, getEditor, initTabLookup, setEditorIndentation } from './editor/editor-manager';
 import { initHighlightToolbar, setHighlightToolbarTab } from './editor/highlight-toolbar';
 import { restoreHighlights, clearDecorations } from './editor/text-highlight';
 import { renderTabBar } from './tabs/tab-bar';
@@ -23,7 +23,7 @@ import { showPortsDialog } from './remote/ports';
 import { showOpenUrlDialog } from './file/open-url';
 import { isRemotePath, remoteHostLabel } from './remote/paths';
 import { initSync } from './settings/sync';
-import { getBranch, initGit, onGitChange } from './git/git';
+import { getBranch, getSyncState, initGit, onGitChange } from './git/git';
 import { initGitGutter } from './git/gutter';
 import { showChanges } from './git/diff-view';
 import { getProjectRoot } from './project/project';
@@ -40,8 +40,9 @@ import { scheduleLint, clearLint } from './markdown/lint';
 import { registerContentAssist, initImageDrop } from './markdown/content-assist';
 import { registerPasteWithFormatting } from './editor/paste-formatting';
 import { initTerminal, toggleTerminal } from './terminal/terminal-panel';
-import { restoreSession, startSessionAutoSave, takePendingReopens } from './file/session-recovery';
+import { restoreSession, startSessionAutoSave, takePendingReopens, recoverFromQuitCopy } from './file/session-recovery';
 import { initAutoSave } from './file/auto-save';
+import { MENU_COMMANDS, currentShortcut, displayShortcut, initShortcuts, showShortcutsDialog } from './commands/shortcuts';
 import { openCommandPalette, setCommandSource, type Command } from './commands/palette';
 import { restoreWindowPosition, startWindowPositionTracking } from './file/window-state';
 import { listen } from '@tauri-apps/api/event';
@@ -222,6 +223,8 @@ void initPlugins().then(() => initSync());
 initGit();
 initGitGutter();
 initAutoSave();
+initShortcuts();
+void recoverFromQuitCopy();
 onGitChange(() => updateStatusBar());
 
 // Restore window position first (await so tracking doesn't race with restore),
@@ -246,6 +249,7 @@ renderTabBar();
 settingsStore.onChange((settings) => {
   applyTheme(settings.theme);
   updateEditorOptions({
+    ...displayOptions(settings),
     fontSize: settings.fontSize,
     wordWrap: settings.wordWrap as 'off' | 'on' | 'wordWrapColumn' | 'bounded',
     wordWrapColumn: settings.wordWrapColumn,
@@ -326,7 +330,7 @@ function updateStatusBar(): void {
       : ''}
     ${mdParts}
     ${getBranch() && inOpenFolder(tab.filePath)
-      ? `<span class="status-item status-branch" id="status-branch" title="Git branch of the open folder. Click to compare this file with the last commit (⌥⌘D)">⎇ ${escapeHtml(getBranch()!)}</span>`
+      ? `<span class="status-item status-branch" id="status-branch" title="Git branch of the open folder. Click to compare this file with the last commit (⌥⌘D)">⎇ ${escapeHtml(getBranch()!)}${getSyncState().ahead ? ` ↑${getSyncState().ahead}` : ''}${getSyncState().behind ? ` ↓${getSyncState().behind}` : ''}</span>`
       : ''}
     <div class="status-right">
       <span class="status-item language-picker" id="lang-picker">${tab.language}</span>
@@ -554,49 +558,18 @@ function showAboutDialog(version: string) {
 };
 
 // The command palette: every menu command, plus a few that have no menu item.
-const menuCommands: [title: string, action: string, shortcut?: string][] = [
-  ['File: New Tab', 'new_tab', '⌘N'],
-  ['File: Open…', 'open_file', '⌘O'],
-  ['File: Open URL…', 'open_url', '⇧⌘U'],
-  ['File: Open Folder…', 'open_folder', '⌥⌘O'],
-  ['File: Open Remote Folder (SSH)…', 'open_remote', '⌥⇧⌘O'],
-  ['File: Close Folder', 'close_folder'],
-  ['File: Go to File…', 'go_to_file', '⌘T'],
-  ['File: Reopen Closed Tab', 'reopen_closed', '⇧⌘T'],
-  ['File: Save', 'save', '⌘S'],
-  ['File: Save As…', 'save_as', '⇧⌘S'],
-  ['File: Close Tab', 'close_tab', '⌘W'],
-  ['File: Close All', 'close_all', '⇧⌘W'],
-  ['File: Print…', 'print', '⌘P'],
-  ['File: Export to HTML…', 'export_html', '⇧⌘E'],
-  ['File: Export to PDF…', 'export_pdf'],
-  ['Edit: Find…', 'find', '⌘F'],
-  ['Edit: Replace…', 'replace', '⌘H'],
-  ['Edit: Find and Replace in Files…', 'find_in_files', '⇧⌘F'],
-  ['Edit: Insert Table…', 'insert_table', '⌥⌘T'],
-  ['View: Toggle Files Sidebar', 'toggle_files', '⇧⌘B'],
-  ['View: Toggle Preview', 'toggle_preview', '⇧⌘V'],
-  ['View: Toggle Outline', 'toggle_outline', '⇧⌘O'],
-  ['View: Toggle Terminal', 'toggle_terminal', '⌃`'],
-  ['View: Split Editor', 'split_editor', '⌘\\'],
-  ['View: Language…', 'select_language'],
-  ['View: Wrap at 70 Columns', 'wrap_70'],
-  ['View: Wrap at 72 Columns', 'wrap_72'],
-  ['View: Wrap at 80 Columns', 'wrap_80'],
-  ['View: Word Wrap Off', 'wrap_off'],
-  ['Git: Source Control', 'source_control', '⌃⇧G'],
-  ['Git: Show Changes to This File', 'show_changes', '⌥⌘D'],
-  ['Remote: Forward Port…', 'forward_port'],
-  ['NeoPad: Settings…', 'settings', '⌘,'],
-  ['NeoPad: Plugins…', 'plugins', '⇧⌘X'],
-];
 setCommandSource((): Command[] => {
   const menu = (window as any).__menuAction as (action: string) => void;
   const autoSave = settingsStore.get().autoSave;
   const setAutoSave = (value: 'off' | 'afterDelay' | 'onFocusChange') => () => settingsStore.update({ autoSave: value });
   const themes: [string, string][] = [['Light', 'light'], ['Dark', 'dark'], ['Tokyo Night', 'tokyo-night'], ['Mariana', 'mariana']];
   return [
-    ...menuCommands.map(([title, action, shortcut]) => ({ title, shortcut, run: () => menu(action) })),
+    ...MENU_COMMANDS.filter((c) => !c.menuOnly && c.id !== 'command_palette').map((c) => ({
+      title: c.title,
+      shortcut: displayShortcut(currentShortcut(c.id)),
+      run: () => menu(c.id),
+    })),
+    { title: 'NeoPad: Keyboard Shortcuts…', run: () => showShortcutsDialog() },
     { title: 'Settings: Auto Save Off', run: setAutoSave('off'), hidden: () => autoSave === 'off' },
     { title: 'Settings: Auto Save After I Stop Typing', run: setAutoSave('afterDelay'), hidden: () => autoSave === 'afterDelay' },
     { title: 'Settings: Auto Save When I Switch Tab or App', run: setAutoSave('onFocusChange'), hidden: () => autoSave === 'onFocusChange' },

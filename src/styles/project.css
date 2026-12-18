@@ -577,3 +577,33 @@ body.tree-dragging .tree-row {
   font-size: 11px;
   opacity: 0.5;
 }
+
+/* Git view: pull / push / fetch / stash */
+.git-sync {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.git-sync button {
+  flex: 1 1 auto;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.git-sync button:hover:not(:disabled) {
+  background: var(--btn-hover);
+  border-color: var(--accent);
+}
+
+.git-sync button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}

@@ -3,7 +3,7 @@ import { getTabs } from '../tabs/tab-store';
 import { getProjectRoot, openProjectFile } from '../project/project';
 import { pathOnHost } from '../remote/paths';
 import { promptText } from '../utils/dialogs';
-import { getBranch, getChanges, refreshGit, type Change } from './git';
+import { getBranch, getChanges, getSyncState, refreshGit, type Change } from './git';
 
 /**
  * The Git view of the sidebar: what has changed, staging, committing,
@@ -28,6 +28,10 @@ let commitBtn: HTMLButtonElement | null = null;
 let branchEl: HTMLSelectElement | null = null;
 let errorEl: HTMLElement | null = null;
 let branches: string[] = [];
+let syncEl: HTMLElement | null = null;
+let stashCount = 0;
+/** The network action in progress, for its button's label. */
+let syncing: string | null = null;
 /** Called after an action so the file tree catches up too. */
 let afterAction: () => void = () => {};
 
@@ -148,6 +152,70 @@ async function switchBranch(root: string): Promise<void> {
   await loadBranches(root);
 }
 
+async function loadStashCount(root: string): Promise<void> {
+  try {
+    stashCount = await invoke<number>('git_stash_count', { root });
+  } catch {
+    stashCount = 0;
+  }
+  renderSync(root);
+}
+
+async function sync(root: string, action: 'fetch' | 'pull' | 'push'): Promise<void> {
+  if (busy) return;
+  if (action === 'pull') {
+    const unsaved = unsavedTabs(root);
+    if (unsaved && !confirm(`${unsaved === 1 ? 'An open file has' : `${unsaved} open files have`} unsaved changes. Pulling may change those files on disk. Pull anyway?`)) return;
+  }
+  syncing = action;
+  renderSync(root);
+  await run(() => invoke('git_sync', { root, action }));
+  syncing = null;
+  renderSync(root);
+}
+
+async function stash(root: string, pop: boolean): Promise<void> {
+  if (!pop) {
+    const unsaved = unsavedTabs(root);
+    const note = unsaved ? `\n\nUnsaved changes in open tabs are not included; save first if you want them put aside too.` : '';
+    if (!confirm(`Put all uncommitted changes aside (stash)?\n\nThe files go back to the last commit; "Restore Stash" brings the changes back.${note}`)) return;
+  }
+  await run(() => invoke('git_stash', { root, pop }));
+  await loadStashCount(root);
+}
+
+/** The Pull / Push / Fetch and stash buttons. */
+function renderSync(root: string): void {
+  if (!syncEl) return;
+  const { upstream, ahead, behind } = getSyncState();
+  syncEl.replaceChildren();
+  const button = (label: string, title: string, onClick: () => void, disabled = false): void => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = label;
+    btn.title = title;
+    btn.disabled = disabled || syncing !== null;
+    btn.addEventListener('click', onClick);
+    syncEl!.appendChild(btn);
+  };
+  const where = upstream ?? 'the server';
+  button(
+    syncing === 'pull' ? 'Pulling…' : `↓ Pull${behind ? ` ${behind}` : ''}`,
+    upstream ? `Bring in ${behind || 'any'} new commit${behind === 1 ? '' : 's'} from ${where}` : 'This branch has not been pushed yet, so there is nothing to pull',
+    () => void sync(root, 'pull'),
+    !upstream,
+  );
+  button(
+    syncing === 'push' ? 'Pushing…' : `↑ Push${ahead ? ` ${ahead}` : ''}`,
+    upstream ? `Send ${ahead || 'any'} commit${ahead === 1 ? '' : 's'} to ${where}` : 'Send this branch to the server for the first time',
+    () => void sync(root, 'push'),
+  );
+  button(syncing === 'fetch' ? 'Fetching…' : 'Fetch', 'Check the server for new commits, without changing any files', () => void sync(root, 'fetch'));
+  const changes = getChanges().length;
+  if (changes) button('Stash', 'Put all uncommitted changes aside', () => void stash(root, false));
+  if (stashCount) button(`Restore Stash${stashCount > 1 ? ` (${stashCount})` : ''}`, 'Bring back the changes most recently put aside', () => void stash(root, true));
+}
+
 function iconButton(label: string, title: string, onClick: () => void): HTMLButtonElement {
   const btn = document.createElement('button');
   btn.type = 'button';
@@ -170,6 +238,7 @@ function renderList(root: string): void {
     commitBtn.disabled = changes.length === 0;
   }
   renderBranches();
+  renderSync(root);
   listEl.replaceChildren();
 
   if (changes.length === 0) {
@@ -274,11 +343,14 @@ export function renderGitPanel(container: HTMLElement, root: string, onAction: (
   commitBtn.addEventListener('click', () => void commit(root));
   errorEl = document.createElement('div');
   errorEl.className = 'search-status error git-error';
-  top.append(branchEl, box, commitBtn, errorEl);
+  syncEl = document.createElement('div');
+  syncEl.className = 'git-sync';
+  top.append(branchEl, syncEl, box, commitBtn, errorEl);
   listEl = document.createElement('div');
   listEl.className = 'git-list';
   container.append(top, listEl);
   renderList(root);
   void loadBranches(root);
+  void loadStashCount(root);
   void refreshGit();
 }
