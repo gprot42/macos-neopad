@@ -41,6 +41,14 @@ export interface Settings {
   terminalHeight: number;
   /** Persisted terminal font size in pixels */
   terminalFontSize: number;
+  /** Look for a new version once a day; 'ask' until the user has chosen. */
+  updateCheck: 'ask' | 'on' | 'off';
+  /** A version the user chose not to hear about again. */
+  skippedUpdate: string;
+  /** Show who last changed the current line, beside it. */
+  lineBlame: boolean;
+  /** Use installed language servers in folders the user has agreed to. */
+  codeIntelligence: boolean;
   /** Extension ids (`publisher.name`) of installed plugins the user switched off. */
   disabledPlugins: string[];
 }
@@ -76,6 +84,10 @@ const defaults: Settings = {
   terminalOpen: false,
   terminalHeight: 220,
   terminalFontSize: 13,
+  updateCheck: 'ask',
+  skippedUpdate: '',
+  lineBlame: false,
+  codeIntelligence: true,
   disabledPlugins: [],
 };
 

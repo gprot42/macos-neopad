@@ -17,6 +17,9 @@ import { isNeoFile } from '../crypto/crypto-manager';
 import { detectLanguage } from '../editor/languages';
 import { dirStatus, fileStatus, getBranch, onGitChange, refreshGit } from '../git/git';
 import { renderGitPanel, updateGitPanel } from '../git/panel';
+import { showFileHistory } from '../git/history';
+import { codeViewAvailable } from '../lsp/lsp';
+import { renderCodePanel } from '../lsp/results';
 import { promptText, showContextMenu, type MenuItem } from '../utils/dialogs';
 import { connectRemote, showOpenRemoteDialog } from '../remote/remote';
 import { log } from '../utils/logger';
@@ -63,7 +66,7 @@ interface SearchResults {
   truncated: boolean;
 }
 
-type View = 'files' | 'search' | 'git';
+type View = 'files' | 'search' | 'git' | 'code';
 
 let sidebarEl: HTMLElement;
 let handleEl: HTMLElement;
@@ -440,6 +443,9 @@ function entryMenu(root: string, entry: DirEntry): (MenuItem | null)[] {
       onClick: () => void invoke('project_reveal', { path: entry.path }).catch((e) => alert(errorText(e))),
     });
   }
+  if (!entry.isDir && getBranch() !== null && fileStatus(entry.path) !== 'U') {
+    items.push({ label: 'File History…', onClick: () => showFileHistory(entry.path) });
+  }
   items.push(null, {
     label: isRemotePath(entry.path) ? 'Delete…' : 'Move to Trash…',
     onClick: () => void deleteEntry(root, entry),
@@ -710,6 +716,9 @@ function renderSidebar(): void {
     if (getBranch() !== null) {
       header.appendChild(iconButton('Git', 'Source Control (⌃⇧G)', () => setView('git'), view === 'git'));
     }
+    if (codeViewAvailable()) {
+      header.appendChild(iconButton('Code', 'Problems and references (⇧⌘M)', () => setView('code'), view === 'code'));
+    }
   }
   if (root && view === 'files') {
     header.appendChild(iconButton('+', 'New file in this folder', () => void createIn(root, false)));
@@ -759,6 +768,11 @@ function renderSidebar(): void {
 
   if (view === 'git') {
     renderGitPanel(bodyEl, root, () => void refreshTree());
+    return;
+  }
+
+  if (view === 'code') {
+    renderCodePanel(bodyEl);
     return;
   }
 
@@ -844,6 +858,26 @@ export function showGitView(): void {
   renderSidebar();
 }
 
+/** Show the sidebar's Code view: problems, or the references just found. */
+export function showCodeView(): void {
+  const state = getProjectState();
+  state.sidebarVisible = true;
+  saveProjectState();
+  view = 'code';
+  renderSidebar();
+}
+
+/** The Code button comes and goes with the language servers. */
+export function refreshCodeButton(): void {
+  if (!sidebarEl) return;
+  const has = [...sidebarEl.querySelectorAll('.project-header button')].some((b) => b.textContent === 'Code');
+  if (has === codeViewAvailable()) return;
+  // Leave a search being typed alone; the button can wait for the next render.
+  if (view === 'code' && !codeViewAvailable()) view = 'files';
+  else if (view === 'search' && sidebarEl.contains(document.activeElement)) return;
+  renderSidebar();
+}
+
 /** Show the sidebar's search view and put the cursor in its field. */
 export function showFindInFiles(): void {
   const state = getProjectState();
@@ -893,7 +927,7 @@ export function initSidebar(): void {
     search.results = null;
     search.error = '';
     searchSeq++;
-    if (!getProjectRoot() || view === 'git') view = 'files';
+    if (!getProjectRoot() || view === 'git' || view === 'code') view = 'files';
     renderSidebar();
   });
   onTabsChange(markActiveFile);

@@ -3,6 +3,7 @@ import { getTabs } from '../tabs/tab-store';
 import { getProjectRoot, openProjectFile } from '../project/project';
 import { pathOnHost } from '../remote/paths';
 import { promptText } from '../utils/dialogs';
+import { showRepositoryHistory } from './history';
 import { getBranch, getChanges, getSyncState, refreshGit, type Change } from './git';
 
 /**
@@ -211,6 +212,7 @@ function renderSync(root: string): void {
     () => void sync(root, 'push'),
   );
   button(syncing === 'fetch' ? 'Fetching…' : 'Fetch', 'Check the server for new commits, without changing any files', () => void sync(root, 'fetch'));
+  button('History', 'The commits so far, and what each changed', showRepositoryHistory);
   const changes = getChanges().length;
   if (changes) button('Stash', 'Put all uncommitted changes aside', () => void stash(root, false));
   if (stashCount) button(`Restore Stash${stashCount > 1 ? ` (${stashCount})` : ''}`, 'Bring back the changes most recently put aside', () => void stash(root, true));

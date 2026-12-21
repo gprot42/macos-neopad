@@ -1,9 +1,15 @@
 # NeoPad Version
 
 ## Current Version
-0.0.8
+0.0.9
 
 ## Changelog
+
+#### 0.0.9 (2026-12-21)
+- **Updates**: NeoPad → Check for Updates… downloads a new version, checks that it is signed by NeoPad's developer and notarized by Apple, and restarts into it with your tabs as they were. NeoPad asks once whether to look for updates daily; nothing is installed without a click
+- **Git history**: the commits of the repository (Repository History…, or History in the Source Control view) or of one file, followed through renames (File History…), and what each commit changed. Works over SSH
+- **Line authors**: who last changed the current line, when and why, shown at its end (View → Toggle Line Authors). Right-click → Show Commit for This Line opens that commit
+- **Code intelligence** for Rust, Python, Go, C, C++ and Swift, using the language servers installed on your Mac: Go to Definition (F12), Find References (⇧F12), Rename Symbol (F2), Go Back (⌃-), hover information, completion, and a Problems list for the folder (⇧⌘M). NeoPad asks before starting a server in a folder, because it can run the project's own code. Local folders only
 
 #### 0.0.8 (2026-12-18)
 - **Git push, pull and fetch** in the Source Control view, with the number of commits waiting each way shown on the buttons and beside the branch in the status bar. The first push of a branch sets where it pushes to. Pull only fast-forwards: if both sides have moved on it says so and leaves the merge to you

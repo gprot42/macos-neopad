@@ -55,9 +55,18 @@ export const MENU_COMMANDS: MenuCommand[] = [
   { id: 'wrap_off', title: 'View: Word Wrap Off', shortcut: '' },
   { id: 'source_control', title: 'Git: Source Control', shortcut: 'Ctrl+Shift+G' },
   { id: 'show_changes', title: 'Git: Show Changes to This File', shortcut: 'CmdOrCtrl+Alt+D' },
+  { id: 'file_history', title: 'Git: File History…', shortcut: '' },
+  { id: 'repo_history', title: 'Git: Repository History…', shortcut: '' },
+  { id: 'toggle_blame', title: 'Git: Toggle Line Authors', shortcut: '' },
+  { id: 'go_to_definition', title: 'Code: Go to Definition', shortcut: 'F12' },
+  { id: 'find_references', title: 'Code: Find References', shortcut: 'Shift+F12' },
+  { id: 'go_back', title: 'Code: Go Back', shortcut: 'Ctrl+-' },
+  { id: 'rename_symbol', title: 'Code: Rename Symbol…', shortcut: 'F2' },
+  { id: 'show_problems', title: 'Code: Problems', shortcut: 'CmdOrCtrl+Shift+M' },
   { id: 'forward_port', title: 'Remote: Forward Port…', shortcut: '' },
   { id: 'settings', title: 'NeoPad: Settings…', shortcut: 'CmdOrCtrl+,' },
   { id: 'plugins', title: 'NeoPad: Plugins…', shortcut: 'CmdOrCtrl+Shift+X' },
+  { id: 'check_updates', title: 'NeoPad: Check for Updates…', shortcut: '' },
   { id: 'quit', title: 'NeoPad: Quit', shortcut: 'CmdOrCtrl+Q', menuOnly: true },
 ];
 

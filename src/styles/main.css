@@ -1384,3 +1384,248 @@ html, body {
   background: var(--btn-hover);
   opacity: 1;
 }
+
+/* Corner notices (updates, questions about the open folder) */
+#notice-stack {
+  position: fixed;
+  right: 14px;
+  bottom: 36px;
+  z-index: 9500; /* above the Git windows */
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 320px;
+  max-width: calc(100vw - 28px);
+  pointer-events: none;
+}
+
+.notice {
+  position: relative;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--sidebar);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  pointer-events: auto;
+}
+
+.notice-title {
+  padding-right: 18px;
+  font-weight: 600;
+}
+
+.notice-message {
+  max-height: 200px;
+  margin-top: 4px;
+  overflow-y: auto;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  opacity: 0.85;
+}
+
+.notice-close {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  padding: 2px 5px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0.6;
+  cursor: pointer;
+}
+
+.notice-close:hover {
+  opacity: 1;
+}
+
+.notice-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.notice-buttons button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.notice-buttons button:hover {
+  background: var(--btn-hover);
+}
+
+.notice-buttons button.primary {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Git history */
+.history-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  font-size: 12px;
+}
+
+.history-side {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: 340px;
+  max-width: 45%;
+  border-right: 1px solid var(--border);
+  background: var(--sidebar);
+}
+
+.history-commits {
+  flex: 3;
+  min-height: 0;
+  overflow-y: auto;
+  outline: none;
+}
+
+.history-detail {
+  flex: 2;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.history-detail:first-child {
+  border-top: none;
+}
+
+.history-commit {
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.history-commit:hover,
+.history-file:hover {
+  background: var(--btn-hover);
+}
+
+.history-commit.selected,
+.history-file.selected {
+  background: var(--btn-hover);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.history-subject {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-ref {
+  margin-right: 5px;
+  padding: 0 5px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  color: var(--accent);
+  font-size: 10px;
+}
+
+.history-meta,
+.history-by {
+  font-size: 11px;
+  opacity: 0.65;
+}
+
+.history-by {
+  padding: 0 12px 8px;
+}
+
+.history-message {
+  padding: 10px 12px 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.history-hash {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-family: 'SF Mono', Menlo, monospace;
+  cursor: pointer;
+}
+
+.history-hash:hover {
+  color: var(--accent);
+}
+
+.history-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.history-more {
+  display: block;
+  margin: 6px auto 10px;
+  padding: 3px 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.history-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.history-caption {
+  height: 26px;
+  padding: 5px 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.75;
+}
+
+.history-diff {
+  flex: 1;
+  min-height: 0;
+}
+
+.history-notice {
+  flex: 1;
+  padding: 40px 20px;
+  text-align: center;
+  opacity: 0.6;
+}
+
+.history-diff.hidden,
+.history-notice.hidden {
+  display: none;
+}
+
+/* Who last changed the current line */
+.line-blame {
+  font-style: italic;
+  opacity: 0.45;
+}

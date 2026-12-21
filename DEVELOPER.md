@@ -75,6 +75,10 @@ Usage:
 | `--skip-install` | Build + sign + notarize but skip copying to /Applications |
 | `--skip-dmg` | Skip DMG creation |
 
+### Updates depend on the release
+
+The in-app updater takes the newest GitHub release that is not a draft or prerelease, and installs the `.dmg` attached to it. It accepts only an app with the identifier `com.neopad.editor`, signed by team `8548LNB384` and notarized, whose version matches the tag (`vX.Y.Z`). If the signing team or identifier ever changes, installed copies will refuse the update; change `REQUIREMENT` in `src-tauri/src/update.rs` one release earlier.
+
 ### What each step does
 
 | Step | Action |
@@ -134,6 +138,16 @@ src/
     diff.ts                  # Line diff (Myers) behind the change markers
     diff-view.ts             # Show Changes: last commit beside the current text
     panel.ts                 # Git view of the sidebar: stage, commit, discard, branches
+    history.ts               # History window: commits, their files, and the diff of each
+    blame.ts                 # Line authors
+  lsp/                       # Language servers (the processes are run by src-tauri/src/lsp.rs)
+    client.ts                # JSON-RPC connection to one server
+    lsp.ts                   # Sessions, document sync, editor features, commands, status
+    edits.ts                 # Applies a rename to open tabs and to files on disk
+    results.ts               # Code view of the sidebar: problems and references
+    trust.ts                 # Folders in which servers may run
+  update/
+    update.ts                # Update check, notices (src-tauri/src/update.rs downloads and verifies)
   commands/
     palette.ts               # Command palette
     shortcuts.ts             # Menu commands and their shortcuts; the Keyboard Shortcuts dialog

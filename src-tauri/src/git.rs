@@ -1,7 +1,8 @@
 //! Git awareness: which files in the open folder are modified, the current
 //! branch, and a file's content at the last commit (for the change markers
-//! in the editor and the diff view). Read-only; NeoPad never changes a
-//! repository. Works on remote (`ssh://`) folders by running the host's git.
+//! in the editor and the diff view); the history of the repository or a
+//! file, and who last changed each line. The commands that change a
+//! repository are together under "Actions". Works on remote (`ssh://`) folders by running the host's git.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -512,6 +513,325 @@ pub async fn git_stash_count(root: String) -> Result<usize, String> {
     remote::blocking(move || Ok(git_in(&root, &["stash", "list"])?.lines().count())).await
 }
 
+// ── History ─────────────────────────────────────────────────────────────────
+
+/// Separate commits and their fields in git's output. Not NUL: a remote
+/// shell drops those when it captures output.
+const RECORD: char = '\u{1e}';
+const FIELD: char = '\u{1f}';
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Commit {
+    hash: String,
+    author: String,
+    /// Seconds since 1970.
+    time: i64,
+    /// Branches and tags pointing here, e.g. `HEAD -> main, tag: v1`.
+    refs: String,
+    subject: String,
+    /// In a file's history, what the file was called then, from the top of
+    /// the repository.
+    path: Option<String>,
+    /// And before that commit, if it was renamed there.
+    old_path: Option<String>,
+    status: Option<char>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitFile {
+    path: String,
+    old_path: Option<String>,
+    status: char,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitDetails {
+    message: String,
+    files: Vec<CommitFile>,
+}
+
+/// Undo git's quoting of an unusual file name (`"a\tb"`).
+fn unquote(name: &str) -> String {
+    let Some(inner) = name.strip_prefix('"').and_then(|n| n.strip_suffix('"')) else {
+        return name.to_string();
+    };
+    let mut out: Vec<u8> = Vec::new();
+    let mut bytes = inner.bytes().peekable();
+    while let Some(b) = bytes.next() {
+        if b != b'\\' {
+            out.push(b);
+            continue;
+        }
+        match bytes.next() {
+            Some(b't') => out.push(b'\t'),
+            Some(b'n') => out.push(b'\n'),
+            Some(b'r') => out.push(b'\r'),
+            Some(d @ b'0'..=b'7') => {
+                let mut n = u32::from(d - b'0');
+                for _ in 0..2 {
+                    if let Some(d) = bytes.next_if(|b| (b'0'..=b'7').contains(b)) {
+                        n = n * 8 + u32::from(d - b'0');
+                    }
+                }
+                out.push(n as u8);
+            }
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Lines of `--name-status`: `M\tpath`, `R096\told\tnew`.
+fn name_status(text: &str) -> Vec<CommitFile> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\t');
+            let status = parts.next()?.chars().next().filter(char::is_ascii_uppercase)?;
+            let first = unquote(parts.next()?);
+            Some(match parts.next() {
+                Some(second) => CommitFile {
+                    path: unquote(second),
+                    // A copy's source is still there; only a rename moved it.
+                    old_path: Some(first),
+                    status,
+                },
+                None => CommitFile { path: first, old_path: None, status },
+            })
+        })
+        .collect()
+}
+
+fn parse_log(out: &str) -> Vec<Commit> {
+    out.split(RECORD)
+        .filter_map(|record| {
+            let (head, rest) = record.split_once('\n').unwrap_or((record, ""));
+            let mut f = head.splitn(5, FIELD);
+            let (hash, author, time, refs, subject) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
+            let file = name_status(rest).into_iter().next();
+            let status = file.as_ref().map(|f| f.status);
+            let (path, old_path) = file.map_or((None, None), |f| (Some(f.path), f.old_path));
+            Some(Commit {
+                hash: hash.to_string(),
+                author: author.to_string(),
+                time: time.parse().ok()?,
+                refs: refs.to_string(),
+                subject: subject.to_string(),
+                path,
+                old_path,
+                status,
+            })
+        })
+        .collect()
+}
+
+fn check_hash(hash: &str) -> Result<&str, String> {
+    if (7..=64).contains(&hash.len()) && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(hash)
+    } else {
+        Err("That is not a commit".into())
+    }
+}
+
+/// Folder and name of a file as git is asked about it, plus the folder in
+/// the form `git_in` takes.
+fn file_in_repo(path: &str) -> Result<(String, String), String> {
+    let bad = || "That is not a file".to_string();
+    if remote::is_remote(path) {
+        let r = remote::parse(path)?;
+        let (dir, name) = split_path(&r.path).ok_or_else(bad)?;
+        Ok((r.url_for(dir), name.to_string()))
+    } else {
+        let (dir, name) = split_path(path).ok_or_else(bad)?;
+        Ok((dir.to_string(), name.to_string()))
+    }
+}
+
+/// Commits, newest first: of the repository containing `root`, or of one
+/// file (followed through renames).
+#[tauri::command]
+pub async fn git_log(root: String, file: Option<String>, skip: u32, limit: u32) -> Result<Vec<Commit>, String> {
+    remote::blocking(move || {
+        let format = "--format=%x1e%H%x1f%an%x1f%at%x1f%D%x1f%s";
+        let (skip, limit) = (format!("--skip={skip}"), format!("--max-count={}", limit.min(500)));
+        let mut args = vec!["log", "--no-color", "--no-show-signature", format, &skip, &limit];
+        let out = match &file {
+            Some(file) => {
+                let (dir, name) = file_in_repo(file)?;
+                let name = format!("./{name}");
+                args.extend(["--follow", "--name-status", "--", &name]);
+                git_in(&dir, &args)
+            }
+            None => git_in(&root, &args),
+        };
+        match out {
+            Ok(text) => Ok(parse_log(&text)),
+            // A repository without commits has an empty history, not an error.
+            Err(e) if e.contains("does not have any commits yet") => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    })
+    .await
+}
+
+/// The full message of a commit and the files it changed. A merge is
+/// compared with the branch it was merged into.
+#[tauri::command]
+pub async fn git_commit_details(root: String, hash: String) -> Result<CommitDetails, String> {
+    remote::blocking(move || {
+        let args = ["show", "--no-color", "--no-show-signature", "--format=%B%x1e", "--name-status", "-M", "-m", "--first-parent", check_hash(&hash)?, "--"];
+        let out = git_in(&root, &args)?;
+        let (message, files) = out.split_once(RECORD).unwrap_or((out.as_str(), ""));
+        Ok(CommitDetails { message: message.trim().to_string(), files: name_status(files) })
+    })
+    .await
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileAt {
+    /// Whether the commit has the file at all.
+    exists: bool,
+    /// Its text, unless it is binary or too large to show.
+    text: Option<String>,
+}
+
+/// A file (`path` from the top of the repository) as of a commit, or with
+/// `parent` as of the commit before it.
+#[tauri::command]
+pub async fn git_file_at(root: String, hash: String, parent: bool, path: String) -> Result<FileAt, String> {
+    remote::blocking(move || {
+        let spec = format!("{}{}:{path}", check_hash(&hash)?, if parent { "^1" } else { "" });
+        let bytes = if remote::is_remote(&root) {
+            let r = remote::parse(&root)?;
+            const SCRIPT: &str = r#"cd -- "$1" 2>/dev/null || { printf N; exit 0; }
+git cat-file -e "$2" 2>/dev/null || { printf N; exit 0; }
+printf Y
+git cat-file blob "$2" 2>/dev/null"#;
+            let out = r.run(SCRIPT, &[&r.path, &spec], None)?;
+            match out.split_first() {
+                Some((b'Y', rest)) => Some(rest.to_vec()),
+                _ => None,
+            }
+        } else {
+            run_git(Path::new(&root), &["cat-file", "blob", &spec])
+        };
+        Ok(FileAt {
+            exists: bytes.is_some(),
+            text: bytes.and_then(head_text).filter(|t| !t.contains('\0')),
+        })
+    })
+    .await
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlameCommit {
+    hash: String,
+    author: String,
+    time: i64,
+    subject: String,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Blame {
+    commits: Vec<BlameCommit>,
+    /// For each line, an index into `commits`, or -1 if it is not committed.
+    lines: Vec<i32>,
+}
+
+/// Parse `git blame --porcelain`.
+fn parse_blame(out: &str) -> Blame {
+    let mut blame = Blame { commits: Vec::new(), lines: Vec::new() };
+    let mut index: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
+    let mut current = -1;
+    let mut lines = out.lines();
+    while let Some(line) = lines.next() {
+        if line.starts_with('\t') {
+            blame.lines.push(current);
+            continue;
+        }
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        if key.len() >= 40 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            current = if key.bytes().all(|b| b == b'0') {
+                -1
+            } else {
+                *index.entry(key.to_string()).or_insert_with(|| {
+                    blame.commits.push(BlameCommit {
+                        hash: key.to_string(),
+                        author: String::new(),
+                        time: 0,
+                        subject: String::new(),
+                    });
+                    blame.commits.len() as i32 - 1
+                })
+            };
+            continue;
+        }
+        let Some(commit) = usize::try_from(current).ok().and_then(|i| blame.commits.get_mut(i)) else {
+            continue;
+        };
+        match key {
+            "author" => commit.author = value.to_string(),
+            "author-time" => commit.time = value.parse().unwrap_or(0),
+            "summary" => commit.subject = value.to_string(),
+            _ => {}
+        }
+    }
+    blame
+}
+
+/// Who last changed each line of `path`, whose text is now `text` (which may
+/// not be saved yet). `None` if the file is not in a repository.
+#[tauri::command]
+pub async fn git_blame(path: String, text: String) -> Result<Option<Blame>, String> {
+    remote::blocking(move || {
+        let out = if remote::is_remote(&path) {
+            let r = remote::parse(&path)?;
+            let Some((dir, name)) = split_path(&r.path) else { return Ok(None) };
+            const SCRIPT: &str = r#"cd -- "$1" 2>/dev/null || { cat >/dev/null; exit 0; }
+git cat-file -e "HEAD:./$2" 2>/dev/null || { cat >/dev/null; exit 0; }
+git --no-optional-locks blame --porcelain --contents - -- "./$2" 2>/dev/null
+exit 0"#;
+            r.run(SCRIPT, &[dir, name], Some(text.as_bytes()))?
+        } else {
+            let Some((dir, name)) = split_path(&path) else { return Ok(None) };
+            let dir = Path::new(dir);
+            let Some(git) = local_git().filter(|_| in_repo(dir)) else { return Ok(None) };
+            let mut child = Command::new(git)
+                .arg("-C")
+                .arg(dir)
+                .args(["--no-optional-locks", "blame", "--porcelain", "--contents", "-", "--"])
+                .arg(format!("./{name}"))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Cannot run git: {e}"))?;
+            let mut pipe = child.stdin.take().expect("stdin was piped");
+            let feeder = std::thread::spawn(move || {
+                let _ = std::io::Write::write_all(&mut pipe, text.as_bytes());
+            });
+            let out = child.wait_with_output().map_err(|e| format!("Cannot run git: {e}"))?;
+            let _ = feeder.join();
+            // A new file has no history; nor does one outside the repository.
+            if !out.status.success() {
+                return Ok(None);
+            }
+            out.stdout
+        };
+        if out.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(parse_blame(&String::from_utf8_lossy(&out))))
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,6 +1006,8 @@ mod tests {
         assert!(wait(git_stash(r(), true)).is_err()); // nothing to bring back
         wait(git_discard(r(), vec![b.clone()])).unwrap();
 
+        history(root, top);
+
         // Push, fetch and pull, against a bare repository standing in for a server.
         let status = || wait(git_status(r())).unwrap().unwrap();
         assert!(wait(git_sync(r(), "push".into())).unwrap_err().contains("no remote"));
@@ -722,6 +1044,81 @@ mod tests {
         run(&["remote", "remove", "origin"]);
         let _ = git_in(root, &["--exec-path"]); // (keeps `run` used on every path)
         cleanup(root, &[&server, &clone]);
+    }
+
+    /// Log, commit details, old versions and blame, on the repository
+    /// `actions` has made. Leaves it as it was.
+    fn history(root: &str, top: &str) {
+        let r = || root.to_string();
+        let run = |args: &[&str]| git_in(root, args).unwrap();
+        let subjects = |file: Option<String>, skip, limit| -> Vec<String> {
+            wait(git_log(r(), file, skip, limit)).unwrap().into_iter().map(|c| c.subject).collect()
+        };
+        assert_eq!(subjects(None, 0, 10), ["second: it's a.txt", "first"]);
+        assert_eq!(subjects(None, 1, 10), ["first"]);
+        assert_eq!(subjects(None, 0, 1), ["second: it's a.txt"]);
+
+        // A rename, on a branch of its own.
+        run(&["checkout", "-q", "-b", "history"]);
+        run(&["mv", "sub/a.txt", "sub/\u{e9}t\u{e9} \"q\".txt"]);
+        run(&["commit", "-q", "-m", "rename\n\nbody line"]);
+        let renamed = format!("{top}/sub/\u{e9}t\u{e9} \"q\".txt");
+        let log = wait(git_log(r(), Some(renamed.clone()), 0, 10)).unwrap();
+        let got: Vec<_> = log.iter().map(|c| (c.subject.as_str(), c.status.unwrap(), c.path.as_deref().unwrap(), c.old_path.as_deref())).collect();
+        let new_name = "sub/\u{e9}t\u{e9} \"q\".txt";
+        assert_eq!(got, [
+            ("rename", 'R', new_name, Some("sub/a.txt")),
+            ("second: it's a.txt", 'M', "sub/a.txt", None),
+            ("first", 'A', "sub/a.txt", None),
+        ]);
+        assert!(log[0].refs.contains("history"));
+        assert_eq!(log[0].author, "t");
+        assert!(log[0].time > 1_600_000_000);
+        let details = wait(git_commit_details(r(), log[0].hash.clone())).unwrap();
+        assert_eq!(details.message, "rename\n\nbody line");
+        assert_eq!(details.files, [CommitFile { path: new_name.into(), old_path: Some("sub/a.txt".into()), status: 'R' }]);
+        // The first commit has no parent to compare with.
+        let first = wait(git_commit_details(r(), log[2].hash.clone())).unwrap();
+        assert!(first.files.iter().all(|f| f.status == 'A') && first.files.len() >= 2);
+        assert!(wait(git_commit_details(r(), "--output=/tmp/x".into())).is_err());
+        assert!(wait(git_commit_details(r(), "HEAD".into())).is_err());
+
+        let at = |i: usize, parent: bool, path: &str| wait(git_file_at(r(), log[i].hash.clone(), parent, path.into())).unwrap();
+        let text = |t: &str| FileAt { exists: true, text: Some(t.into()) };
+        let none = FileAt { exists: false, text: None };
+        assert_eq!(at(0, false, new_name), text("one\n2\n"));
+        assert_eq!(at(0, true, "sub/a.txt"), text("one\n2\n"));
+        assert_eq!(at(1, true, "sub/a.txt"), text("one\ntwo\n"));
+        assert_eq!(at(2, false, "sub/a.txt"), text("one\ntwo\n"));
+        assert_eq!(at(2, true, "sub/a.txt"), none);
+        assert_eq!(at(0, false, "sub/a.txt"), none);
+
+        // Blame of text that has not been saved: a line added in the middle.
+        let blame = wait(git_blame(renamed.clone(), "one\nadded\n2\n".into())).unwrap().unwrap();
+        let by_line: Vec<Option<&str>> = blame.lines.iter().map(|&i| usize::try_from(i).ok().map(|i| blame.commits[i].subject.as_str())).collect();
+        assert_eq!(by_line, [Some("first"), None, Some("second: it's a.txt")]);
+        assert!(blame.commits.iter().all(|c| c.author == "t" && c.time > 0));
+        // More text than a pipe holds, both ways.
+        let long = "x\n".repeat(200_000);
+        assert_eq!(wait(git_blame(renamed, long)).unwrap().unwrap().lines.len(), 200_000);
+        assert!(wait(git_blame(format!("{top}/not-there.txt"), "x\n".into())).unwrap().is_none());
+
+        // A merge shows what it brought in.
+        run(&["checkout", "-q", "trunk"]);
+        run(&["commit", "-q", "--allow-empty", "-m", "aside"]);
+        run(&["merge", "-q", "--no-ff", "-m", "merged", "history"]);
+        let merge = wait(git_log(r(), None, 0, 1)).unwrap().remove(0);
+        assert_eq!(merge.subject, "merged");
+        assert_eq!(wait(git_commit_details(r(), merge.hash)).unwrap().files.len(), 1);
+        run(&["reset", "-q", "--hard", "HEAD~2"]);
+        run(&["branch", "-q", "-D", "history"]);
+        assert_eq!(subjects(None, 0, 10).len(), 2);
+    }
+
+    #[test]
+    fn unquotes_names() {
+        assert_eq!(unquote("plain name"), "plain name");
+        assert_eq!(unquote(r#""a\tb \"q\" \\ \303\251""#), "a\tb \"q\" \\ \u{e9}");
     }
 
     /// `path` on the same machine as `root`, in the form `git_in` takes.

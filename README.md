@@ -30,6 +30,13 @@ The app is signed and notarized by Apple. It is built for Apple Silicon Macs.
 - **Find in Files** (⇧⌘F), with match-case and regular-expression options, skipping anything in `.gitignore`
 - **Replace in Files**: replace every match across the listed files, or in one file at a time. It asks first and keeps each file's encoding and line endings
 
+### Code intelligence
+
+- **Go to Definition** (F12 or ⌘-click), **Find References** (⇧F12), **Rename Symbol** across the project (F2) and **Go Back** (⌃-)
+- Hover information, completion and parameter hints
+- Errors and warnings underlined as you type, and a **Problems** list for the whole folder (⇧⌘M)
+- For Rust, Python, Go, C, C++ and Swift, through the language server installed on your Mac (`rust-analyzer`, `pyright`, `gopls`, `clangd`, `sourcekit-lsp`). NeoPad does not install them, and asks before starting one in a folder, since a server can run the project's own code. Local folders only
+
 ### Git
 
 - The file tree marks modified, added, untracked, deleted and conflicted files; the status bar shows the branch
@@ -37,6 +44,9 @@ The app is signed and notarized by Apple. It is built for Apple Silicon Macs.
 - **Show Changes** (⌥⌘D): the last commit beside the current text
 - **Source Control view** (⌃⇧G): stage and unstage files, commit, discard a file's changes, switch branch and create a branch. Anything destructive asks first
 - **Push, pull and fetch**, with the number of commits waiting each way; **stash** to put changes aside and bring them back
+
+- **History** of the repository or of one file (followed through renames), with what each commit changed
+- **Line authors**: who last changed the current line, at the end of the line (View → Toggle Line Authors)
 
 ### Remote work over SSH
 
@@ -78,12 +88,13 @@ The app is signed and notarized by Apple. It is built for Apple Silicon Macs.
 ### macOS integration
 
 - Native menu bar and shortcuts
+- **Updates** from inside the app (NeoPad → Check for Updates…), accepted only if signed by NeoPad's developer and notarized by Apple
 - "Open With" for text, Markdown, Word, CSV and common source files; files opened from Finder load as tabs in the running app
 - Window position and size restored on launch
 
 ## Privacy
 
-NeoPad has no telemetry and no account. It contacts the network only for things you set in motion: opening a URL, searching or installing plugins from Open VSX (including plugins brought over by settings sync), connecting to your own SSH hosts, and showing web images that a Markdown document links to in the preview.
+NeoPad has no telemetry and no account. It contacts the network only for things you set in motion: checking for updates (daily only if you agree to it; it asks GitHub for the newest version and sends nothing about you), opening a URL, searching or installing plugins from Open VSX (including plugins brought over by settings sync), connecting to your own SSH hosts, and showing web images that a Markdown document links to in the preview.
 
 ## Building from source
 

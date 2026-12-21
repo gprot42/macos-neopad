@@ -4,6 +4,7 @@ import { getPluginThemes, selectTheme } from '../plugins/plugin-manager';
 import { openPlugins } from '../plugins/plugins-panel';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { showShortcutsDialog } from '../commands/shortcuts';
+import { forgetFolderChoices } from '../lsp/trust';
 
 function escapeAttr(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -80,6 +81,7 @@ export function openSettings(): void {
         ['setting-indent-guides', settings.indentGuides, 'Indent guides'],
         ['setting-whitespace', settings.renderWhitespace === 'all', 'Show spaces and tabs'],
         ['setting-minimap', settings.minimap, 'Minimap'],
+        ['setting-line-blame', settings.lineBlame, 'Show who last changed the current line (Git)'],
       ]
         .map(
           ([id, on, text]) => `<label class="settings-check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} style="width: auto; margin: 0;" /> ${text}</label>`,
@@ -145,6 +147,18 @@ export function openSettings(): void {
         <input type="checkbox" id="setting-terminal-enabled" ${settings.terminalEnabled ? 'checked' : ''} style="width: auto; margin: 0;" />
         Enable integrated terminal (View → Toggle Terminal, Ctrl+\`)
       </label>
+    </div>
+
+    <div class="settings-section">
+      <label>Code Intelligence</label>
+      <label class="settings-check"><input type="checkbox" id="setting-code-intelligence" ${settings.codeIntelligence ? 'checked' : ''} style="width: auto; margin: 0;" /> Use installed language servers</label>
+      <p class="settings-hint">Go to Definition, Find References, Rename Symbol and problems for Rust, Python, Go, C, C++ and Swift. NeoPad asks before starting one in a folder.</p>
+      <button type="button" class="settings-link-btn" id="setting-forget-folders">Ask Again for All Folders</button>
+    </div>
+
+    <div class="settings-section">
+      <label>Updates</label>
+      <label class="settings-check"><input type="checkbox" id="setting-update-check" ${settings.updateCheck === 'on' ? 'checked' : ''} style="width: auto; margin: 0;" /> Look for a new version once a day</label>
     </div>
 
     <div class="settings-section settings-section-divider">
@@ -273,6 +287,13 @@ export function openSettings(): void {
   check('setting-minimap', (on) => ({ minimap: on }));
   check('setting-trim-whitespace', (on) => ({ trimTrailingWhitespace: on }));
   check('setting-final-newline', (on) => ({ insertFinalNewline: on }));
+  check('setting-line-blame', (on) => ({ lineBlame: on }));
+  check('setting-code-intelligence', (on) => ({ codeIntelligence: on }));
+  check('setting-update-check', (on) => ({ updateCheck: on ? 'on' : 'off' }));
+  panel.querySelector('#setting-forget-folders')!.addEventListener('click', (e) => {
+    forgetFolderChoices();
+    (e.target as HTMLButtonElement).textContent = 'Done';
+  });
   panel.querySelector('#setting-shortcuts')!.addEventListener('click', () => showShortcutsDialog());
 
   panel.querySelector('#setting-auto-save')!.addEventListener('change', (e) => {

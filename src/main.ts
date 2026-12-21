@@ -26,6 +26,11 @@ import { initSync } from './settings/sync';
 import { getBranch, getSyncState, initGit, onGitChange } from './git/git';
 import { initGitGutter } from './git/gutter';
 import { showChanges } from './git/diff-view';
+import { showFileHistory, showRepositoryHistory } from './git/history';
+import { initBlame, showLineCommit, toggleBlame } from './git/blame';
+import { findReferences, goBack, goToDefinition, initLsp, lspStatus, renameSymbol, showLspMenu, showProblems } from './lsp/lsp';
+import { problemCounts } from './lsp/results';
+import { checkForUpdates, initUpdates } from './update/update';
 import { getProjectRoot } from './project/project';
 import { triggerFind, triggerReplace } from './search/search-bar';
 import { getAvailableLanguages } from './editor/languages';
@@ -225,6 +230,10 @@ initGitGutter();
 initAutoSave();
 initShortcuts();
 void recoverFromQuitCopy();
+initBlame();
+editor.addAction({ id: 'neopad.line-commit', label: 'Show Commit for This Line (Git)', contextMenuGroupId: 'z_git', run: () => showLineCommit() });
+initLsp(() => updateStatusBar(), editor);
+initUpdates();
 onGitChange(() => updateStatusBar());
 
 // Restore window position first (await so tracking doesn't race with restore),
@@ -320,6 +329,8 @@ function updateStatusBar(): void {
     mdParts += `<span class="status-item status-preview-btn" id="status-outline-toggle">${isOutlineVisible() ? 'Hide Outline' : 'Show Outline'}</span>`;
   }
 
+  const lsp = lspStatus(tab);
+  const problems = problemCounts();
   statusBar.innerHTML = `
     <span class="status-item">Ln ${line}, Col ${col}</span>
     ${isRemotePath(tab.filePath)
@@ -333,6 +344,7 @@ function updateStatusBar(): void {
       ? `<span class="status-item status-branch" id="status-branch" title="Git branch of the open folder. Click to compare this file with the last commit (⌥⌘D)">⎇ ${escapeHtml(getBranch()!)}${getSyncState().ahead ? ` ↑${getSyncState().ahead}` : ''}${getSyncState().behind ? ` ↓${getSyncState().behind}` : ''}</span>`
       : ''}
     <div class="status-right">
+      ${lsp ? `${problems.errors || problems.warnings ? `<span class="status-item status-problems" id="status-problems" title="Problems in this folder (⇧⌘M)">⊗ ${problems.errors} ⚠ ${problems.warnings}</span>` : ''}<span class="status-item status-lsp" id="status-lsp" title="${escapeHtml(lsp.title)}">${escapeHtml(lsp.text)}</span>` : ''}
       <span class="status-item language-picker" id="lang-picker">${tab.language}</span>
     </div>
   `;
@@ -340,6 +352,11 @@ function updateStatusBar(): void {
   // Event listeners
   document.getElementById('lang-picker')?.addEventListener('click', () => {
     toggleLanguageDropdown();
+  });
+
+  document.getElementById('status-problems')?.addEventListener('click', () => showProblems());
+  document.getElementById('status-lsp')?.addEventListener('click', (e) => {
+    showLspMenu(tab, e.clientX, e.clientY - 8);
   });
 
   document.getElementById('encoding-picker')?.addEventListener('click', (e) => {
@@ -498,6 +515,33 @@ function showAboutDialog(version: string) {
     case 'show_changes':
       void showChanges(getFocusedTab());
       break;
+    case 'file_history':
+      showFileHistory(getFocusedTab()?.filePath ?? null);
+      break;
+    case 'repo_history':
+      showRepositoryHistory();
+      break;
+    case 'toggle_blame':
+      toggleBlame();
+      break;
+    case 'go_to_definition':
+      goToDefinition();
+      break;
+    case 'find_references':
+      void findReferences();
+      break;
+    case 'rename_symbol':
+      void renameSymbol();
+      break;
+    case 'go_back':
+      void goBack();
+      break;
+    case 'show_problems':
+      showProblems();
+      break;
+    case 'check_updates':
+      void checkForUpdates();
+      break;
     case 'split_editor':
       toggleSplit();
       break;
@@ -569,6 +613,7 @@ setCommandSource((): Command[] => {
       shortcut: displayShortcut(currentShortcut(c.id)),
       run: () => menu(c.id),
     })),
+    { title: 'Git: Show Commit for This Line', run: () => void showLineCommit() },
     { title: 'NeoPad: Keyboard Shortcuts…', run: () => showShortcutsDialog() },
     { title: 'Settings: Auto Save Off', run: setAutoSave('off'), hidden: () => autoSave === 'off' },
     { title: 'Settings: Auto Save After I Stop Typing', run: setAutoSave('afterDelay'), hidden: () => autoSave === 'afterDelay' },

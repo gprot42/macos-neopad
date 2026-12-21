@@ -607,3 +607,41 @@ body.tree-dragging .tree-row {
   opacity: 0.45;
   cursor: default;
 }
+
+/* Code view: problems and references */
+.code-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.code-tabs button {
+  padding: 2px 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.code-tabs button:hover,
+.code-tabs button.active {
+  background: var(--btn-hover);
+  opacity: 1;
+}
+
+.problem-error {
+  color: var(--git-deleted);
+}
+
+.problem-warning {
+  color: var(--dirty);
+}
+
+.status-lsp,
+.status-problems {
+  cursor: pointer;
+}

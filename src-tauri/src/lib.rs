@@ -7,11 +7,13 @@ use tauri_plugin_fs::FsExt;
 
 mod encoding;
 mod git;
+mod lsp;
 mod plugins;
 mod project;
 mod pty;
 mod remote;
 mod sync;
+mod update;
 mod web;
 
 struct PendingFiles(Mutex<Vec<String>>);
@@ -218,23 +220,29 @@ fn recovery_file(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
     Some(app.path().app_data_dir().ok()?.join("quit-session.json"))
 }
 
+/// Leave, taking the language servers along.
+fn exit_now() -> ! {
+    lsp::kill_all();
+    std::process::exit(0)
+}
+
 /// Quit, giving the window a moment to hand over the open tabs first (see
 /// `quit_now`). Quit is never held up for long: if the window does not
 /// answer, the app exits anyway, and a second request exits at once.
 fn request_quit(app: &tauri::AppHandle) {
     static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if QUITTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        std::process::exit(0);
+        exit_now();
     }
     let asked = app
         .get_webview_window("main")
         .is_some_and(|w| w.eval("window.__beforeQuit ? window.__beforeQuit() : window.__TAURI_INTERNALS__.invoke('quit_now', { session: null })").is_ok());
     if !asked {
-        std::process::exit(0);
+        exit_now();
     }
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_millis(1500));
-        std::process::exit(0);
+        exit_now();
     });
 }
 
@@ -255,7 +263,7 @@ fn quit_now(app: tauri::AppHandle, session: Option<String>) {
             eprintln!("[NeoPad] could not write {}: {e}", path.display());
         }
     }
-    std::process::exit(0);
+    exit_now();
 }
 
 /// The tabs handed over at the last quit, if any.
@@ -275,6 +283,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .manage(PendingFiles(Mutex::new(Vec::new())))
         .manage(pty::PtyState::default())
+        .manage(update::Staged::default())
         .invoke_handler(tauri::generate_handler![
             get_pending_files,
             read_file_bytes,
@@ -326,10 +335,24 @@ pub fn run() {
             git::git_sync,
             git::git_stash,
             git::git_stash_count,
+            git::git_log,
+            git::git_commit_details,
+            git::git_file_at,
+            git::git_blame,
             set_menu_shortcuts,
             quit_now,
             recovery_read,
-            project::project_replace
+            project::project_replace,
+            lsp::lsp_find,
+            lsp::lsp_start,
+            lsp::lsp_send,
+            lsp::lsp_stop,
+            lsp::lsp_stop_all,
+            lsp::app_pid,
+            update::update_check,
+            update::update_download,
+            update::update_install,
+            update::update_open_page
         ])
         .setup(|app| {
             // Register file type handlers with macOS on every launch
@@ -462,6 +485,8 @@ pub fn run() {
 
             let about = MenuItemBuilder::with_id("about", "About NeoPad").build(handle)?;
 
+            let check_updates =
+                MenuItemBuilder::with_id("check_updates", "Check for Updates...").build(handle)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit NeoPad")
                 .accelerator("CmdOrCtrl+Q")
                 .build(handle)?;
@@ -471,6 +496,27 @@ pub fn run() {
                 .build(handle)?;
             let source_control = MenuItemBuilder::with_id("source_control", "Source Control (Git)")
                 .accelerator("Ctrl+Shift+G")
+                .build(handle)?;
+            let file_history =
+                MenuItemBuilder::with_id("file_history", "File History (Git)...").build(handle)?;
+            let repo_history =
+                MenuItemBuilder::with_id("repo_history", "Repository History (Git)...").build(handle)?;
+            let toggle_blame =
+                MenuItemBuilder::with_id("toggle_blame", "Toggle Line Authors (Git)").build(handle)?;
+            let go_to_definition = MenuItemBuilder::with_id("go_to_definition", "Go to Definition")
+                .accelerator("F12")
+                .build(handle)?;
+            let find_references = MenuItemBuilder::with_id("find_references", "Find References")
+                .accelerator("Shift+F12")
+                .build(handle)?;
+            let rename_symbol = MenuItemBuilder::with_id("rename_symbol", "Rename Symbol...")
+                .accelerator("F2")
+                .build(handle)?;
+            let go_back = MenuItemBuilder::with_id("go_back", "Go Back")
+                .accelerator("Ctrl+-")
+                .build(handle)?;
+            let show_problems = MenuItemBuilder::with_id("show_problems", "Problems")
+                .accelerator("CmdOrCtrl+Shift+M")
                 .build(handle)?;
             let toggle_preview = MenuItemBuilder::with_id("toggle_preview", "Toggle Preview")
                 .accelerator("CmdOrCtrl+Shift+V")
@@ -536,6 +582,7 @@ pub fn run() {
                 .separator()
                 .item(&settings)
                 .item(&plugins)
+                .item(&check_updates)
                 .separator()
                 .item(&quit)
                 .build()?;
@@ -565,6 +612,9 @@ pub fn run() {
                 .item(&toggle_outline)
                 .item(&split_editor)
                 .item(&show_changes)
+                .item(&file_history)
+                .item(&repo_history)
+                .item(&toggle_blame)
                 .separator()
                 .item(&stay_on_top)
                 .separator()
@@ -572,6 +622,17 @@ pub fn run() {
                 .separator()
                 .item(&select_language)
                 .item(&wrap_menu)
+                .build()?;
+
+            // === Code menu: needs a language server ===
+            let code_menu = SubmenuBuilder::new(handle, "Code")
+                .item(&go_to_definition)
+                .item(&find_references)
+                .item(&go_back)
+                .separator()
+                .item(&rename_symbol)
+                .separator()
+                .item(&show_problems)
                 .build()?;
 
             // === Markdown menu: markdown-specific insert & export ===
@@ -591,6 +652,7 @@ pub fn run() {
                 .item(&app_menu)
                 .item(&edit_menu)
                 .item(&view_menu)
+                .item(&code_menu)
                 .item(&markdown_menu)
                 .item(&help_menu)
                 .build()?;
@@ -728,7 +790,7 @@ mod shortcut_tests {
             }
         }
         // The defaults, as the menu is built with them.
-        for text in ["CmdOrCtrl+Shift+P", "Ctrl+`", "CmdOrCtrl+\\", "CmdOrCtrl+,", "Cmd+Ctrl+T", "CmdOrCtrl+Alt+Shift+O"] {
+        for text in ["CmdOrCtrl+Shift+P", "Ctrl+`", "CmdOrCtrl+\\", "CmdOrCtrl+,", "Cmd+Ctrl+T", "CmdOrCtrl+Alt+Shift+O", "F12", "Shift+F12", "F2", "Ctrl+-", "CmdOrCtrl+Shift+M"] {
             assert!(text.parse::<muda::accelerator::Accelerator>().is_ok(), "{text}");
         }
         assert!("F5".parse::<muda::accelerator::Accelerator>().is_ok());

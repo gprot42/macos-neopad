@@ -2,6 +2,7 @@ import type * as monaco from 'monaco-editor';
 import { createSecondaryEditor, getEditor } from './editor-manager';
 import { getActiveTab, getTabs, onTabsChange, type Tab } from '../tabs/tab-store';
 import { lockManager } from '../crypto/lock-manager';
+import { initLspEditor } from '../lsp/lsp';
 
 /**
  * Split view: a second editor pane to the right of the main one.
@@ -60,6 +61,7 @@ function setSideFocused(focused: boolean): void {
 function ensureEditor(): monaco.editor.IStandaloneCodeEditor {
   if (sideEditor) return sideEditor;
   sideEditor = createSecondaryEditor(document.getElementById('split-editor')!);
+  initLspEditor(sideEditor);
   sideEditor.onDidFocusEditorText(() => setSideFocused(true));
   sideEditor.onDidChangeCursorPosition(() => {
     if (sideFocused) onChange();

@@ -42,6 +42,8 @@ const SYNCED_KEYS = [
   'highlightCurrentLine',
   'trimTrailingWhitespace',
   'insertFinalNewline',
+  'lineBlame',
+  'codeIntelligence',
   'autoLockEnabled',
   'autoLockTimeoutMins',
   'terminalEnabled',
