@@ -1,6 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type * as monaco from 'monaco-editor';
 import { log } from '../utils/logger';
+import type { FileChange } from './glob';
 
 /**
  * One connection to a language server: JSON-RPC over the process that
@@ -11,7 +12,7 @@ export interface LspPosition { line: number; character: number }
 export interface LspRange { start: LspPosition; end: LspPosition }
 export interface LspTextEdit { range: LspRange; newText: string }
 
-type LspEvent = { kind: 'message'; text: string } | { kind: 'exit'; detail: string };
+type LspEvent = { kind: 'message'; text: string } | { kind: 'files'; changes: FileChange[] } | { kind: 'exit'; detail: string };
 
 interface RpcMessage {
   id?: number | string | null;
@@ -39,6 +40,8 @@ export interface ClientHandlers {
   onNotification: (method: string, params: any) => void;
   /** Answer a request from the server; `undefined` if it is not one we know. */
   onRequest: (method: string, params: any) => unknown;
+  /** Files in the folder changed on disk. */
+  onFiles: (changes: FileChange[]) => void;
   onExit: (detail: string) => void;
 }
 
@@ -61,6 +64,7 @@ export class LspClient {
     const channel = new Channel<LspEvent>();
     channel.onmessage = (event) => {
       if (event.kind === 'message') client.receive(event.text);
+      else if (event.kind === 'files') !client.gone && handlers.onFiles(event.changes);
       else client.exited(event.detail);
     };
     client.id = await invoke<number>('lsp_start', { family, root, onEvent: channel });

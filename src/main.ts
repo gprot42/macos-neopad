@@ -7,7 +7,7 @@ import { initEditor, updateEditorOptions, displayOptions, setEditorModel, getEdi
 import { initHighlightToolbar, setHighlightToolbarTab } from './editor/highlight-toolbar';
 import { restoreHighlights, clearDecorations } from './editor/text-highlight';
 import { renderTabBar } from './tabs/tab-bar';
-import { onTabsChange, addTab, getActiveTab, setTabLanguage, getTabs } from './tabs/tab-store';
+import { onTabsChange, addTab, getActiveTab, setTabLanguage, getTabs, markClean, type Tab } from './tabs/tab-store';
 import { settingsStore } from './settings/settings-store';
 import { openSettings } from './settings/settings-panel';
 import { newFile, openFile, openFileByPath, saveFile, saveFileAs, closeTab, closeAllFiles, reopenLastClosed, readTabFromDisk, hasTextEncoding } from './file/file-ops';
@@ -232,7 +232,7 @@ initShortcuts();
 void recoverFromQuitCopy();
 initBlame();
 editor.addAction({ id: 'neopad.line-commit', label: 'Show Commit for This Line (Git)', contextMenuGroupId: 'z_git', run: () => showLineCommit() });
-initLsp(() => updateStatusBar(), editor);
+initLsp(updateServerStatus, editor);
 initUpdates();
 onGitChange(() => updateStatusBar());
 
@@ -297,6 +297,25 @@ function escapeHtml(text: string): string {
 function inOpenFolder(path: string | null): boolean {
   const root = getProjectRoot();
   return !!root && !!path && path.startsWith(`${root.replace(/\/$/, '')}/`);
+}
+
+/**
+ * Servers report progress many times a second. Change the text in place: a
+ * bar that is rebuilt under the mouse loses clicks.
+ */
+function updateServerStatus(): void {
+  const tab = getFocusedTab();
+  const lsp = tab && lspStatus(tab);
+  const name = document.getElementById('status-lsp');
+  const count = document.getElementById('status-problems');
+  const { errors, warnings } = problemCounts();
+  if (!lsp || !name || !!count !== errors + warnings > 0) {
+    if (lsp || name) updateStatusBar();
+    return;
+  }
+  name.textContent = lsp.text;
+  name.title = lsp.title;
+  if (count) count.textContent = `⊗ ${errors} ⚠ ${warnings}`;
 }
 
 function updateStatusBar(): void {
@@ -703,6 +722,13 @@ function syncLockOverlay(): void {
 }
 
 /** Lock all currently unlocked encrypted tabs (called by auto-lock timer). */
+/** Locking and unlocking are not edits: a saved tab stays a saved one. */
+function setTextQuietly(tab: Tab, text: string): void {
+  const dirty = tab.isDirty;
+  tab.model.setValue(text);
+  if (!dirty) markClean(tab.id);
+}
+
 async function lockAllEncryptedTabs(): Promise<void> {
   const unlockedIds = lockManager.getUnlockedTabIds();
   if (unlockedIds.length === 0) return;
@@ -720,7 +746,7 @@ async function lockAllEncryptedTabs(): Promise<void> {
     try {
       const snapshot = await encryptText(plaintext, password);
       lockManager.lockTab(tabId, snapshot);
-      matchedTab.model.setValue(''); // clear plaintext from memory
+      setTextQuietly(matchedTab, ''); // clear plaintext from memory
     } catch (err) {
       log.error('Failed to lock tab', tabId, err instanceof Error ? err.message : String(err));
     }
@@ -751,7 +777,7 @@ async function lockTabById(tabId: string): Promise<void> {
   try {
     const snapshot = await encryptText(plaintext, password);
     lockManager.lockTab(tab.id, snapshot);
-    tab.model.setValue('');
+    setTextQuietly(tab, '');
     syncLockOverlay();
     log.info('Tab locked:', tab.id);
   } catch (err) {
@@ -778,7 +804,7 @@ async function unlockTabById(tabId: string): Promise<void> {
           ? await decryptText(await invoke<string>('read_file_text', { path: tab.filePath }), password)
           : '';
       lockManager.unlockTab(tab.id, password);
-      tab.model.setValue(content);
+      setTextQuietly(tab, content);
       syncLockOverlay();
       log.info('Tab unlocked:', tab.id);
       break;
@@ -821,7 +847,7 @@ async function unlockActiveTab(): Promise<void> {
         const raw = await invoke<string>('read_file_text', { path: tab.filePath });
         const content = await decryptText(raw, password);
         lockManager.unlockTab(tab.id, password);
-        tab.model.setValue(content);
+        setTextQuietly(tab, content);
         break;
       } catch {
         errorMessage = 'Wrong password — please try again.';
@@ -840,7 +866,7 @@ async function unlockActiveTab(): Promise<void> {
       try {
         const content = await decryptText(snapshot, password);
         lockManager.unlockTab(tab.id, password);
-        tab.model.setValue(content);
+        setTextQuietly(tab, content);
         break;
       } catch {
         errorMessage = 'Wrong password — please try again.';

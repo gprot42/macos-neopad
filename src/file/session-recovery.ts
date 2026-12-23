@@ -5,6 +5,7 @@ import { lockManager } from '../crypto/lock-manager';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { closeAll } from '../tabs/tab-store';
 import { log } from '../utils/logger';
+import { settleEncryptedTabs, unsavedEncryptedTabs } from './quit-check';
 
 const STORAGE_KEY = 'neopad-session';
 const SAVE_INTERVAL_MS = 1000;
@@ -47,7 +48,9 @@ function serializeSession(slim = false): SavedSession {
   return {
     tabs: tabs.map((t) => {
       const encrypted = t.filePath ? isNeoFile(t.filePath) : false;
-      if (slim && !encrypted && t.filePath && !t.isDirty) {
+      // A locked tab's editor is empty; its file is what there is to show.
+      const locked = lockManager.isLocked(t.id);
+      if (!encrypted && t.filePath && (locked || (slim && !t.isDirty))) {
         return { id: t.id, title: t.title, filePath: t.filePath, language: t.language, content: '', isDirty: false, fromDisk: true };
       }
       return {
@@ -69,30 +72,39 @@ function serializeSession(slim = false): SavedSession {
 }
 
 let warnedFull = false;
+/** What was stored last, to leave the storage alone while nothing changes. */
+let stored: { content: string; full: string } | null = null;
 
 /** Store the session; returns it in full (whatever fitted in the storage). */
 function saveSession(): string {
   const session = serializeSession();
+  // Its log grows by everything written until NeoPad quits: writing the same
+  // again every few seconds came to gigabytes. What is returned then has the
+  // time it was stored, so that the quit copy does not count as newer.
+  const content = JSON.stringify({ ...session, timestamp: 0 });
+  if (stored?.content === content) return stored.full;
   const full = JSON.stringify(session);
   try {
     localStorage.setItem(STAMP_KEY, String(session.timestamp));
   } catch {
     // Without the stamp the quit copy merely looks newer than it is.
   }
-  storeSession(full);
+  stored = storeSession(full) ? { content, full } : null;
   return full;
 }
 
-function storeSession(full: string): void {
+/** False if nothing could be stored. */
+function storeSession(full: string): boolean {
   try {
     localStorage.setItem(STORAGE_KEY, full);
-    return;
+    return true;
   } catch {
     // Too much open text for the storage: fall through.
   }
   try {
     // Unsaved text is what must not be lost; saved files can be read again.
     localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeSession(true)));
+    return true;
   } catch (err) {
     log.error('session: could not save:', err instanceof Error ? err.message : String(err));
     if (!warnedFull) {
@@ -101,6 +113,7 @@ function storeSession(full: string): void {
         'NeoPad cannot keep a safety copy of your unsaved changes: there is too much unsaved text open.\n\nSave your files so nothing is lost if NeoPad quits.',
       );
     }
+    return false;
   }
 }
 
@@ -119,6 +132,7 @@ function scheduleSave(): void {
 }
 
 export function clearSession(): void {
+  stored = null;
   localStorage.removeItem(STORAGE_KEY);
 }
 
@@ -263,7 +277,7 @@ export function startSessionAutoSave(): void {
 
   // Quit (menu, ⌘Q, closing the window): the app asks for the tabs as they
   // are this instant and exits once it has them.
-  (window as unknown as { __beforeQuit: () => void }).__beforeQuit = () => {
+  const handOver = (): void => {
     let session: string | null = null;
     try {
       if (saveTimer) clearTimeout(saveTimer);
@@ -272,5 +286,22 @@ export function startSessionAutoSave(): void {
       log.error('session: could not save at quit:', err instanceof Error ? err.message : String(err));
     }
     void invoke('quit_now', { session });
+  };
+  let asking = false;
+  (window as unknown as { __beforeQuit: () => void }).__beforeQuit = () => {
+    if (!asking && !unsavedEncryptedTabs().length) {
+      handOver();
+      return;
+    }
+    // Unless told to wait, the app is gone in a moment.
+    void invoke('quit_hold');
+    if (asking) return;
+    asking = true;
+    settleEncryptedTabs('Quit')
+      .then((quit) => quit && handOver())
+      .catch((err) => log.error('quit: could not settle encrypted files:', err instanceof Error ? err.message : String(err)))
+      .finally(() => {
+        asking = false;
+      });
   };
 }

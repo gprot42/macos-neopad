@@ -1,9 +1,19 @@
 # NeoPad Version
 
 ## Current Version
-0.0.9
+0.0.10
 
 ## Changelog
+
+#### 0.0.10 (2026-12-23)
+- **Encrypted files**: quitting, or restarting for an update, now asks about unsaved changes in encrypted files and locked tabs; they were lost without a word. Saving a locked tab no longer empties its file, Close All no longer writes encrypted files as plain text, and locking or unlocking a tab no longer marks it as changed
+- **Code intelligence**: language servers hear about files changed outside the editor (branch switches, pulls, Replace in Files, other apps); Swift functions with arguments can be renamed; a `rust-analyzer` that rustup lists but has not installed is passed over for one that works; switching folders while NeoPad looks for a server no longer leaves the new folder without one; previews of definitions no longer go missing
+- **Closing tabs**: the × on a tab and a middle click now ask about unsaved changes, as ⌘W does; the question has a Cancel button, and a tab stays open if saving it did not work
+- **Tab storage** no longer grows by gigabytes while NeoPad stays open: tabs are stored when they change, not every ten seconds
+- **Line authors** work in files that are not plain UTF-8
+- **Terminal**: function keys and ⌃- go to the program in the terminal while it has the keyboard
+- **Shortcuts**: one you chose yourself wins over a default added by a newer version
+- Clicks in the Problems list and on the server name are no longer lost while a server is busy, typing a commit message is no longer interrupted when a server starts or stops, and changing a setting no longer hides the update notice
 
 #### 0.0.9 (2026-12-21)
 - **Updates**: NeoPad → Check for Updates… downloads a new version, checks that it is signed by NeoPad's developer and notarized by Apple, and restarts into it with your tabs as they were. NeoPad asks once whether to look for updates daily; nothing is installed without a click

@@ -35,6 +35,8 @@ interface Known {
   version: number;
   head: string | null;
   path: string;
+  /** How it is encoded. */
+  saved: string;
   blame: Blame | null;
 }
 
@@ -51,7 +53,9 @@ function eligible(tab: Tab | null): tab is Tab & { filePath: string } {
 async function blameFor(tab: Tab & { filePath: string }): Promise<Blame | null> {
   const model = tab.model;
   const have = known.get(model);
-  if (have && have.version === model.getVersionId() && have.head === getHead() && have.path === tab.filePath) return have.blame;
+  // Another encoding is another file, as far as Git is concerned.
+  const saved = `${tab.encoding}${tab.bom ? ' with BOM' : ''}`;
+  if (have && have.version === model.getVersionId() && have.head === getHead() && have.path === tab.filePath && have.saved === saved) return have.blame;
   const busy = pending.get(model);
   if (busy) {
     await busy.catch(() => null);
@@ -60,11 +64,11 @@ async function blameFor(tab: Tab & { filePath: string }): Promise<Blame | null> 
   const version = model.getVersionId();
   const head = getHead();
   const path = tab.filePath;
-  const asked = invoke<Blame | null>('git_blame', { path, text: model.getValue() });
+  const asked = invoke<Blame | null>('git_blame', { path, text: model.getValue(), encoding: tab.encoding, bom: tab.bom });
   pending.set(model, asked);
   try {
     const blame = await asked;
-    known.set(model, { version, head, path, blame });
+    known.set(model, { version, head, path, saved, blame });
     return blame;
   } finally {
     pending.delete(model);

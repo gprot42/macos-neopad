@@ -716,9 +716,7 @@ function renderSidebar(): void {
     if (getBranch() !== null) {
       header.appendChild(iconButton('Git', 'Source Control (⌃⇧G)', () => setView('git'), view === 'git'));
     }
-    if (codeViewAvailable()) {
-      header.appendChild(iconButton('Code', 'Problems and references (⇧⌘M)', () => setView('code'), view === 'code'));
-    }
+    if (codeViewAvailable()) header.appendChild(codeButton());
   }
   if (root && view === 'files') {
     header.appendChild(iconButton('+', 'New file in this folder', () => void createIn(root, false)));
@@ -867,15 +865,27 @@ export function showCodeView(): void {
   renderSidebar();
 }
 
-/** The Code button comes and goes with the language servers. */
+function codeButton(): HTMLButtonElement {
+  return iconButton('Code', 'Problems and references (⇧⌘M)', () => setView('code'), view === 'code');
+}
+
+/**
+ * The Code button comes and goes with the language servers. Only the button:
+ * something may be being typed in the rest of the sidebar.
+ */
 export function refreshCodeButton(): void {
   if (!sidebarEl) return;
-  const has = [...sidebarEl.querySelectorAll('.project-header button')].some((b) => b.textContent === 'Code');
-  if (has === codeViewAvailable()) return;
-  // Leave a search being typed alone; the button can wait for the next render.
-  if (view === 'code' && !codeViewAvailable()) view = 'files';
-  else if (view === 'search' && sidebarEl.contains(document.activeElement)) return;
-  renderSidebar();
+  const buttons = [...sidebarEl.querySelectorAll<HTMLButtonElement>('.project-header button')];
+  const button = buttons.find((b) => b.textContent === 'Code');
+  if (!!button === codeViewAvailable()) return;
+  if (!button) {
+    buttons.filter((b) => b.textContent === 'Search' || b.textContent === 'Git').pop()?.after(codeButton());
+  } else if (view === 'code') {
+    view = 'files';
+    renderSidebar();
+  } else {
+    button.remove();
+  }
 }
 
 /** Show the sidebar's search view and put the cursor in its field. */

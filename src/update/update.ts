@@ -1,4 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { forgetDiscarded, settleEncryptedTabs } from '../file/quit-check';
 import { settingsStore } from '../settings/settings-store';
 import { hideNotice, showNotice } from '../utils/notice';
 import { log } from '../utils/logger';
@@ -23,6 +24,8 @@ const POLL_MS = 60 * 60 * 1000;
 const START_DELAY_MS = 8000;
 
 let busy = false;
+/** Whether the notice showing is the question about daily checks. */
+let asking = false;
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -61,17 +64,7 @@ async function download(): Promise<void> {
   busy = true;
   showNotice({ id: NOTICE, title: 'Downloading the update…', message: 'You can keep working.' });
   try {
-    const version = await invoke<string>('update_download');
-    showNotice({
-      id: NOTICE,
-      title: `NeoPad ${version} is ready`,
-      message: 'NeoPad will restart. Your tabs, unsaved text included, come back as they are.',
-      buttons: [
-        { label: 'Restart Now', primary: true, onClick: () => void install() },
-        { label: 'Later', onClick: () => {} },
-      ],
-      onDismiss: () => {},
-    });
+    offerRestart(await invoke<string>('update_download'));
   } catch (err) {
     failed('The update could not be downloaded', err);
   } finally {
@@ -79,11 +72,30 @@ async function download(): Promise<void> {
   }
 }
 
-async function install(): Promise<void> {
+function offerRestart(version: string): void {
+  showNotice({
+    id: NOTICE,
+    title: `NeoPad ${version} is ready`,
+    message: 'NeoPad will restart. Your tabs, unsaved text included, come back as they are.',
+    buttons: [
+      { label: 'Restart Now', primary: true, onClick: () => void install(version) },
+      { label: 'Later', onClick: () => {} },
+    ],
+    onDismiss: () => {},
+  });
+}
+
+async function install(version: string): Promise<void> {
+  // The one kind of text that does not come back.
+  if (!(await settleEncryptedTabs('Restart'))) {
+    offerRestart(version);
+    return;
+  }
   showNotice({ id: NOTICE, title: 'Installing the update…' });
   try {
     await invoke('update_install');
   } catch (err) {
+    forgetDiscarded();
     failed('The update could not be installed', err);
   }
 }
@@ -106,6 +118,7 @@ function offer(info: UpdateInfo): void {
 export async function checkForUpdates(): Promise<void> {
   if (busy) return;
   busy = true;
+  asking = false;
   showNotice({ id: NOTICE, title: 'Checking for updates…' });
   try {
     const info = await invoke<UpdateInfo | null>('update_check');
@@ -138,6 +151,7 @@ async function checkQuietly(): Promise<void> {
 }
 
 function askOnce(): void {
+  asking = true;
   showNotice({
     id: NOTICE,
     title: 'Check for updates automatically?',
@@ -147,11 +161,12 @@ function askOnce(): void {
         label: 'Check Daily',
         primary: true,
         onClick: () => {
+          asking = false;
           settingsStore.update({ updateCheck: 'on' });
           void checkQuietly();
         },
       },
-      { label: 'Don’t Check', onClick: () => settingsStore.update({ updateCheck: 'off' }) },
+      { label: 'Don’t Check', onClick: () => { asking = false; settingsStore.update({ updateCheck: 'off' }); } },
     ],
   });
 }
@@ -165,6 +180,8 @@ export function initUpdates(): void {
   setInterval(() => void checkQuietly(), POLL_MS);
   // Answering in Settings answers the notice too.
   settingsStore.onChange((s) => {
-    if (s.updateCheck === 'off' && !busy) hideNotice(NOTICE);
+    if (!asking || s.updateCheck === 'ask') return;
+    asking = false;
+    hideNotice(NOTICE);
   });
 }

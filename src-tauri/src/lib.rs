@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::process::Command;
 use std::sync::Mutex;
 use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
@@ -8,6 +9,7 @@ use tauri_plugin_fs::FsExt;
 mod encoding;
 mod git;
 mod lsp;
+mod lsp_watch;
 mod plugins;
 mod project;
 mod pty;
@@ -226,24 +228,37 @@ fn exit_now() -> ! {
     std::process::exit(0)
 }
 
+static QUITTING: AtomicBool = AtomicBool::new(false);
+static QUIT_ATTEMPT: AtomicU32 = AtomicU32::new(0);
+
 /// Quit, giving the window a moment to hand over the open tabs first (see
 /// `quit_now`). Quit is never held up for long: if the window does not
-/// answer, the app exits anyway, and a second request exits at once.
+/// answer, the app exits anyway, and a second request exits at once. The
+/// window can call it off with `quit_hold` to ask about unsaved work.
 fn request_quit(app: &tauri::AppHandle) {
-    static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if QUITTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if QUITTING.swap(true, Ordering::SeqCst) {
         exit_now();
     }
+    let attempt = QUIT_ATTEMPT.fetch_add(1, Ordering::SeqCst) + 1;
     let asked = app
         .get_webview_window("main")
         .is_some_and(|w| w.eval("window.__beforeQuit ? window.__beforeQuit() : window.__TAURI_INTERNALS__.invoke('quit_now', { session: null })").is_ok());
     if !asked {
         exit_now();
     }
-    std::thread::spawn(|| {
+    std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(1500));
-        exit_now();
+        if QUITTING.load(Ordering::SeqCst) && QUIT_ATTEMPT.load(Ordering::SeqCst) == attempt {
+            exit_now();
+        }
     });
+}
+
+/// The window has something to ask first. It calls `quit_now` if the answer
+/// is to quit after all.
+#[tauri::command]
+fn quit_hold() {
+    QUITTING.store(false, Ordering::SeqCst);
 }
 
 /// The window's answer to `request_quit`: the open tabs, unsaved text
@@ -341,6 +356,7 @@ pub fn run() {
             git::git_blame,
             set_menu_shortcuts,
             quit_now,
+            quit_hold,
             recovery_read,
             project::project_replace,
             lsp::lsp_find,

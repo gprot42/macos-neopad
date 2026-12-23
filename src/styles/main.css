@@ -1127,6 +1127,10 @@ html, body {
   background: var(--btn-hover);
 }
 
+.remote-dialog-actions button.danger {
+  color: #e06c75;
+}
+
 .remote-dialog-actions button.primary {
   border-color: var(--accent);
   background: var(--accent);

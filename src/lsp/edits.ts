@@ -60,9 +60,24 @@ function lineStarts(text: string): number[] {
   return starts;
 }
 
+const words = (text: string): string[] => text.match(/[\p{L}\p{N}_$]+/gu) ?? [];
+
 /**
- * `text` with the edits made, line endings left alone. `oldName`, if given,
- * must be in whatever is replaced: a file that changed behind the server's
+ * Whether `text` can be what a rename of `name` replaces. Usually that is the
+ * name itself; for one with parts, like Swift's `load(from:)`, each part is
+ * replaced on its own.
+ */
+function belongsTo(name: string, text: string): boolean {
+  if (text.includes(name)) return true;
+  const parts = words(name);
+  const compound = /[(:]/.test(name);
+  const found = words(text);
+  return found.length ? found.every((w) => parts.includes(w)) : compound;
+}
+
+/**
+ * `text` with the edits made, line endings left alone. What is replaced must
+ * belong to `oldName`, if given: a file that changed behind the server's
  * back is refused rather than garbled.
  */
 export function applyTextEdits(text: string, edits: LspTextEdit[], oldName?: string): string {
@@ -81,7 +96,7 @@ export function applyTextEdits(text: string, edits: LspTextEdit[], oldName?: str
     if (s.end > limit || s.start > s.end) throw new Error('The changes overlap.');
     limit = s.start;
     const old = text.slice(s.start, s.end);
-    if (oldName && old && !old.includes(oldName)) throw new Error('The file has changed since the server read it.');
+    if (oldName && old && !belongsTo(oldName, old)) throw new Error('The file has changed since the server read it.');
   }
   for (const s of spans) text = text.slice(0, s.start) + s.newText + text.slice(s.end);
   return text;

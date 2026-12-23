@@ -788,8 +788,10 @@ fn parse_blame(out: &str) -> Blame {
 /// Who last changed each line of `path`, whose text is now `text` (which may
 /// not be saved yet). `None` if the file is not in a repository.
 #[tauri::command]
-pub async fn git_blame(path: String, text: String) -> Result<Option<Blame>, String> {
+pub async fn git_blame(path: String, text: String, encoding: String, bom: bool) -> Result<Option<Blame>, String> {
     remote::blocking(move || {
+        // Git compares bytes: they have to be those the file is saved as.
+        let text = crate::encoding::encode_text(&text, &encoding, bom)?;
         let out = if remote::is_remote(&path) {
             let r = remote::parse(&path)?;
             let Some((dir, name)) = split_path(&r.path) else { return Ok(None) };
@@ -797,7 +799,7 @@ pub async fn git_blame(path: String, text: String) -> Result<Option<Blame>, Stri
 git cat-file -e "HEAD:./$2" 2>/dev/null || { cat >/dev/null; exit 0; }
 git --no-optional-locks blame --porcelain --contents - -- "./$2" 2>/dev/null
 exit 0"#;
-            r.run(SCRIPT, &[dir, name], Some(text.as_bytes()))?
+            r.run(SCRIPT, &[dir, name], Some(&text))?
         } else {
             let Some((dir, name)) = split_path(&path) else { return Ok(None) };
             let dir = Path::new(dir);
@@ -814,7 +816,7 @@ exit 0"#;
                 .map_err(|e| format!("Cannot run git: {e}"))?;
             let mut pipe = child.stdin.take().expect("stdin was piped");
             let feeder = std::thread::spawn(move || {
-                let _ = std::io::Write::write_all(&mut pipe, text.as_bytes());
+                let _ = std::io::Write::write_all(&mut pipe, &text);
             });
             let out = child.wait_with_output().map_err(|e| format!("Cannot run git: {e}"))?;
             let _ = feeder.join();
@@ -937,6 +939,30 @@ mod tests {
     /// Stage, unstage, discard, commit and branches, in a repository at
     /// `root` (as the frontend names it) that has `sub/a.txt` modified and
     /// `sub/new.txt` untracked. `top` is how status reports the same place.
+    /// Git compares bytes, so a file has to be blamed in its own encoding.
+    #[test]
+    fn blames_files_that_are_not_utf8() {
+        let base = std::env::temp_dir().join(format!("neopad-blame-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let root = base.to_str().unwrap();
+        let text = "plain\ncaf\u{e9}\n";
+        let files = [("legacy.txt", "windows-1252", false), ("bom.txt", "UTF-8", true), ("wide.txt", "UTF-16LE", true)];
+        for (name, encoding, bom) in files {
+            std::fs::write(base.join(name), crate::encoding::encode_text(text, encoding, bom).unwrap()).unwrap();
+        }
+        git_in(root, &["init", "-q"]).unwrap();
+        git_in(root, &["add", "."]).unwrap();
+        git_in(root, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "one"]).unwrap();
+        for (name, encoding, bom) in files {
+            let blame = |text: &str| wait(git_blame(format!("{root}/{name}"), text.into(), encoding.into(), bom)).unwrap().unwrap();
+            assert!(blame(text).lines[..2].iter().all(|&l| l >= 0), "{name}");
+            let edited = blame("plain\nth\u{e9}\n");
+            assert!(edited.lines[0] >= 0 && edited.lines[1] < 0, "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     fn actions(root: &str, top: &str) {
         let state = || -> Vec<(String, char, bool, bool)> {
             wait(git_status(root.to_string()))
@@ -1094,14 +1120,14 @@ mod tests {
         assert_eq!(at(0, false, "sub/a.txt"), none);
 
         // Blame of text that has not been saved: a line added in the middle.
-        let blame = wait(git_blame(renamed.clone(), "one\nadded\n2\n".into())).unwrap().unwrap();
+        let blame = wait(git_blame(renamed.clone(), "one\nadded\n2\n".into(), "UTF-8".into(), false)).unwrap().unwrap();
         let by_line: Vec<Option<&str>> = blame.lines.iter().map(|&i| usize::try_from(i).ok().map(|i| blame.commits[i].subject.as_str())).collect();
         assert_eq!(by_line, [Some("first"), None, Some("second: it's a.txt")]);
         assert!(blame.commits.iter().all(|c| c.author == "t" && c.time > 0));
         // More text than a pipe holds, both ways.
         let long = "x\n".repeat(200_000);
-        assert_eq!(wait(git_blame(renamed, long)).unwrap().unwrap().lines.len(), 200_000);
-        assert!(wait(git_blame(format!("{top}/not-there.txt"), "x\n".into())).unwrap().is_none());
+        assert_eq!(wait(git_blame(renamed, long, "UTF-8".into(), false)).unwrap().unwrap().lines.len(), 200_000);
+        assert!(wait(git_blame(format!("{top}/not-there.txt"), "x\n".into(), "UTF-8".into(), false)).unwrap().is_none());
 
         // A merge shows what it brought in.
         run(&["checkout", "-q", "trunk"]);

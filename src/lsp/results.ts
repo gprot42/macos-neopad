@@ -62,8 +62,34 @@ export function problemCounts(): { errors: number; warnings: number } {
   return { errors, warnings };
 }
 
+/** A row that is replaced between press and release never gets its click. */
+let pressed = false;
+let waiting = false;
+
 export function updateCodePanel(): void {
-  if (container?.isConnected && mode === 'problems') render();
+  if (!container?.isConnected || mode !== 'problems') return;
+  if (pressed) waiting = true;
+  else render();
+}
+
+function onPress(): void {
+  pressed = true;
+  const release = (): void => {
+    window.removeEventListener('pointerup', release, true);
+    window.removeEventListener('pointercancel', release, true);
+    window.removeEventListener('blur', release);
+    // The click comes after the release.
+    setTimeout(() => {
+      pressed = false;
+      if (waiting) {
+        waiting = false;
+        updateCodePanel();
+      }
+    }, 50);
+  };
+  window.addEventListener('pointerup', release, true);
+  window.addEventListener('pointercancel', release, true);
+  window.addEventListener('blur', release);
 }
 
 function plural(n: number, one: string): string {
@@ -166,6 +192,7 @@ function render(): void {
 }
 
 export function renderCodePanel(el: HTMLElement): void {
+  if (container !== el) el.addEventListener('pointerdown', onPress);
   container = el;
   render();
 }

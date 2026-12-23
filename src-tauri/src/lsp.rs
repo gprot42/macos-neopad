@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::Serialize;
 use tauri::ipc::Channel;
 
+use crate::lsp_watch::{watch, FileChange};
 use crate::remote::blocking;
 
 /// Servers by family, best first. A family may cover several languages.
@@ -45,6 +46,8 @@ const STDERR_LINES: usize = 20;
 pub enum LspEvent {
     /// One JSON-RPC message from the server.
     Message { text: String },
+    /// Files in the folder changed on disk.
+    Files { changes: Vec<FileChange> },
     /// The server has gone; `detail` is the last it wrote to stderr.
     Exit { detail: String },
 }
@@ -53,6 +56,8 @@ struct Server {
     child: Arc<Mutex<Child>>,
     /// Messages to write, in order. Dropping it closes the server's stdin.
     outbox: Sender<String>,
+    /// Watches the folder for as long as it is kept.
+    _watcher: Option<notify::RecommendedWatcher>,
 }
 
 static RUNNING: OnceLock<Mutex<HashMap<u32, Server>>> = OnceLock::new();
@@ -134,12 +139,46 @@ fn developer_tools() -> bool {
     })
 }
 
-fn find_server(family: &str) -> Option<(&'static str, PathBuf, &'static [&'static str])> {
+/// Whether a program that is there also works. rustup puts a `rust-analyzer`
+/// on the PATH that only says it is not installed, unless it is.
+fn works(name: &str, program: &Path, dir: &Path) -> bool {
+    if name != "rust-analyzer" {
+        return true;
+    }
+    let child = Command::new(program)
+        .arg("--version")
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else { return false };
+    for _ in 0..250 {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(_) => return false,
+        }
+    }
+    // Slow, but it did not refuse.
+    let _ = child.kill();
+    let _ = child.wait();
+    true
+}
+
+/// `dir` is where it is tried out: for rustup, what works depends on the
+/// folder. Not the user's folder before they have agreed to running things
+/// there, as it can name the program to run.
+fn find_server(family: &str, dir: &Path) -> Option<(&'static str, PathBuf, &'static [&'static str])> {
+    find_server_in(family, shell_path(), dir)
+}
+
+fn find_server_in(family: &str, path: &OsString, dir: &Path) -> Option<(&'static str, PathBuf, &'static [&'static str])> {
     let (_, candidates) = SERVERS.iter().find(|(f, _)| *f == family)?;
     for (name, args) in *candidates {
-        for dir in std::env::split_paths(shell_path()) {
-            let path = dir.join(name);
-            if is_executable(&path) && (!path.starts_with("/usr/bin") || developer_tools()) {
+        for place in std::env::split_paths(path) {
+            let path = place.join(name);
+            if is_executable(&path) && (!path.starts_with("/usr/bin") || developer_tools()) && works(name, &path, dir) {
                 return Some((name, path, args));
             }
         }
@@ -178,11 +217,11 @@ fn read_message(input: &mut impl BufRead) -> std::io::Result<Option<String>> {
     String::from_utf8(body).map(Some).map_err(|_| bad("not UTF-8"))
 }
 
-fn start(family: &str, root: &str, on_event: impl Fn(LspEvent) + Send + 'static) -> Result<u32, String> {
-    let (name, program, args) = find_server(family).ok_or("No language server is installed for this language")?;
+fn start(family: &str, root: &str, on_event: impl Fn(LspEvent) + Send + Sync + 'static) -> Result<u32, String> {
     if !Path::new(root).is_dir() {
         return Err("The folder is not there".into());
     }
+    let (name, program, args) = find_server(family, Path::new(root)).ok_or("No language server that works here is installed for this language")?;
     let mut child = Command::new(program)
         .args(args)
         .current_dir(root)
@@ -221,7 +260,10 @@ fn start(family: &str, root: &str, on_event: impl Fn(LspEvent) + Send + 'static)
         }
     });
 
-    running().insert(id, Server { child: child.clone(), outbox });
+    let on_event = Arc::new(on_event);
+    let tell = on_event.clone();
+    let _watcher = watch(root, move |changes| tell(LspEvent::Files { changes }));
+    running().insert(id, Server { child: child.clone(), outbox, _watcher });
     std::thread::spawn(move || {
         let mut out = BufReader::new(stdout);
         loop {
@@ -274,7 +316,7 @@ fn stop(server: Server) {
 /// Name of the installed server for a language family, if there is one.
 #[tauri::command]
 pub async fn lsp_find(family: String) -> Result<Option<String>, String> {
-    blocking(move || Ok(find_server(&family).map(|(name, _, _)| name.to_string()))).await
+    blocking(move || Ok(find_server(&family, Path::new("/")).map(|(name, _, _)| name.to_string()))).await
 }
 
 /// Start the server for `family` in the folder `root`.
@@ -348,12 +390,33 @@ mod tests {
 
     #[test]
     fn starts_only_listed_servers() {
-        assert!(find_server("sh").is_none());
-        assert!(find_server("../bin/sh").is_none());
+        assert!(find_server("sh", Path::new("/")).is_none());
+        assert!(find_server("../bin/sh", Path::new("/")).is_none());
         assert!(start("sh", "/", |_| {}).is_err());
         let path = shell_path().to_string_lossy().into_owned();
         assert!(path.contains("/usr/bin"));
         assert!(std::env::split_paths(shell_path()).all(|d| d.is_absolute()));
+    }
+
+    #[test]
+    fn passes_over_a_server_that_does_not_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("neopad-find-{}", std::process::id()));
+        let place = |dir: &str, script: &str| {
+            let dir = base.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("rust-analyzer");
+            std::fs::write(&file, script).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            dir
+        };
+        // As rustup's stand-in behaves without the component.
+        let broken = place("rustup", "#!/bin/sh\necho 'error: not installed' >&2\nexit 1\n");
+        let good = place("brew", "#!/bin/sh\necho rust-analyzer 1\n");
+        let find = |dirs: &[&PathBuf]| find_server_in("rust", &std::env::join_paths(dirs).unwrap(), Path::new("/")).map(|f| f.1);
+        assert_eq!(find(&[&broken, &good]), Some(good.join("rust-analyzer")));
+        assert_eq!(find(&[&broken]), None);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Needs clangd (it comes with Apple's developer tools).
@@ -361,7 +424,9 @@ mod tests {
     #[ignore]
     fn talks_to_a_real_server() {
         let (tx, rx) = channel();
-        let id = start("c", "/", move |e| {
+        let root = std::env::temp_dir().join(format!("neopad-lsp-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let id = start("c", root.to_str().unwrap(), move |e| {
             let _ = tx.send(e);
         })
         .unwrap();
@@ -370,7 +435,9 @@ mod tests {
         match rx.recv_timeout(wait).unwrap() {
             LspEvent::Message { text } => assert!(text.contains("definitionProvider"), "{text}"),
             LspEvent::Exit { detail } => panic!("{detail}"),
+            LspEvent::Files { changes } => panic!("{changes:?}"),
         }
+        let _ = std::fs::remove_dir_all(&root);
         lsp_stop(id);
         assert!(lsp_send(id, "{}".into()).is_err());
         assert!(matches!(rx.recv_timeout(wait).unwrap(), LspEvent::Exit { .. }));

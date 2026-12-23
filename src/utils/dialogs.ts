@@ -97,6 +97,61 @@ export function promptText(options: PromptOptions): Promise<string | null> {
   });
 }
 
+export interface ChoiceOptions {
+  title: string;
+  message: string;
+  buttons: { label: string; value: string; primary?: boolean; danger?: boolean }[];
+}
+
+/** Ask a question with a few answers. Resolves to null for Escape. */
+export function choose(options: ChoiceOptions): Promise<string | null> {
+  return new Promise((resolve) => {
+    const overlay = document.createElement('div');
+    overlay.id = 'remote-dialog-overlay';
+    const box = document.createElement('div');
+    box.className = 'remote-dialog-box';
+    box.setAttribute('role', 'alertdialog');
+    const title = document.createElement('h3');
+    title.textContent = options.title;
+    const message = document.createElement('p');
+    message.className = 'remote-dialog-message';
+    message.style.whiteSpace = 'pre-line';
+    message.textContent = options.message;
+    const actions = document.createElement('div');
+    actions.className = 'remote-dialog-actions';
+    const finish = (value: string | null): void => {
+      overlay.remove();
+      document.removeEventListener('keydown', onKey, true);
+      resolve(value);
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      finish(null);
+    };
+    let first: HTMLButtonElement | null = null;
+    for (const b of options.buttons) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = b.label;
+      if (b.primary) {
+        btn.className = 'primary';
+        first = btn;
+      } else if (b.danger) {
+        btn.className = 'danger';
+      }
+      btn.addEventListener('click', () => finish(b.value));
+      actions.appendChild(btn);
+    }
+    box.append(title, message, actions);
+    overlay.appendChild(box);
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(overlay);
+    setTimeout(() => first?.focus(), 0);
+  });
+}
+
 export interface MenuItem {
   label: string;
   onClick: () => void;

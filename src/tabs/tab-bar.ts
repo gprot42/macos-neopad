@@ -2,14 +2,13 @@ import {
   getTabs,
   getActiveId,
   setActive,
-  removeTab,
   addTab,
   moveTabToIndex,
 } from './tab-store';
 import { setEditorModel, getEditor } from '../editor/editor-manager';
 import { openToSide } from '../editor/split-view';
 import { openSettings } from '../settings/settings-panel';
-import { pushRecentlyClosed } from '../file/recently-closed';
+import { closeTab } from '../file/file-ops';
 
 let dragState: {
   tabId: string;
@@ -42,10 +41,7 @@ export function renderTabBar(): void {
     closeBtn.textContent = '\u00d7';
     closeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (tab.filePath) pushRecentlyClosed(tab.filePath);
-      removeTab(tab.id);
-      const active = getTabs().length > 0 ? getTabs().find((t) => t.id === getActiveId()) : null;
-      setEditorModel(active?.model ?? null);
+      void closeTab(tab);
     });
 
     el.appendChild(dirtyDot);
@@ -61,10 +57,7 @@ export function renderTabBar(): void {
 
     el.addEventListener('auxclick', (e) => {
       if (e.button === 1) {
-        if (tab.filePath) pushRecentlyClosed(tab.filePath);
-        removeTab(tab.id);
-        const active = getTabs().length > 0 ? getTabs().find((t) => t.id === getActiveId()) : null;
-        setEditorModel(active?.model ?? null);
+        void closeTab(tab);
       }
     });
 
@@ -113,10 +106,7 @@ export function renderTabBar(): void {
       addSeparator();
 
       addItem('Close Tab', () => {
-        if (tab.filePath) pushRecentlyClosed(tab.filePath);
-        removeTab(tab.id);
-        const active = getTabs().length > 0 ? getTabs().find((t) => t.id === getActiveId()) : null;
-        setEditorModel(active?.model ?? null);
+        void closeTab(tab);
       }, true);
 
       document.body.appendChild(menu);

@@ -15,6 +15,7 @@ import { hideNotice, showNotice } from '../utils/notice';
 import { log } from '../utils/logger';
 import { LspClient, type LspPosition, type LspRange, type LspTextEdit } from './client';
 import { applyFileEdits, filesIn, pathOf, toRange, uriOf } from './edits';
+import { fileMatcher, type FileChange, type FileWatcher } from './glob';
 import { setProblemSource, setReferences, showProblemsMode, updateCodePanel, type ResultFile, type ResultRow } from './results';
 import { folderChoice, onFolderChoice, setFolderChoice } from './trust';
 
@@ -76,6 +77,8 @@ interface Session {
   problems: Map<string, Diagnostic[]>;
   progress: Map<string | number, { title: string; message?: string; percentage?: number }>;
   disposables: monaco.IDisposable[];
+  /** Which changes on disk the server wants to hear of, by registration. */
+  watching: Map<string, (change: FileChange) => boolean>;
   detail: string;
 }
 
@@ -243,21 +246,33 @@ function problemFiles(): ResultFile[] {
 }
 
 let statusTimer: ReturnType<typeof setTimeout> | null = null;
+let listChanged = false;
 /** Servers can report progress hundreds of times a second. */
-function changed(): void {
+function changed(problems = true): void {
+  listChanged ||= problems;
   if (statusTimer) return;
   statusTimer = setTimeout(() => {
     statusTimer = null;
-    updateCodePanel();
+    if (listChanged) updateCodePanel();
+    listChanged = false;
     onStatus();
   }, 200);
 }
 
 // ── Editor features ─────────────────────────────────────────────────────────
 
-/** Models made for files that are not open, so a definition can be previewed. */
+/**
+ * Models made for files that are not open, so a definition can be previewed;
+ * last used last. More are kept than one answer can hold, so that dropping
+ * old ones never takes any from the answer just given.
+ */
 const previews: monaco.editor.ITextModel[] = [];
-const MAX_PREVIEWS = 20;
+const MAX_PREVIEWS = 40;
+const MAX_DEFINITIONS = 20;
+
+function dropOldPreviews(): void {
+  while (previews.length > MAX_PREVIEWS) previews.shift()!.dispose();
+}
 
 async function modelFor(path: string): Promise<monaco.editor.ITextModel | null> {
   const tab = getTabs().find((t) => t.filePath === path);
@@ -272,12 +287,13 @@ async function modelFor(path: string): Promise<monaco.editor.ITextModel | null> 
   const existing = monaco.editor.getModel(uri);
   if (existing) {
     if (existing.getValue() !== text) existing.setValue(text);
+    const i = previews.indexOf(existing);
+    if (i !== -1) previews.push(...previews.splice(i, 1));
     return existing;
   }
   const model = monaco.editor.createModel(text, detectLanguage(path), uri);
   applyIndentationToModel(model);
   previews.push(model);
-  while (previews.length > MAX_PREVIEWS) previews.shift()!.dispose();
   return model;
 }
 
@@ -356,7 +372,7 @@ function registerProviders(session: Session): void {
         const got = await d.client.ask<Location | (Location | LocationLink)[]>('textDocument/definition', at(d.doc, position), token);
         if (!got || token.isCancellationRequested) return null;
         const out: monaco.languages.LocationLink[] = [];
-        for (const loc of (Array.isArray(got) ? got : [got]).slice(0, MAX_PREVIEWS)) {
+        for (const loc of (Array.isArray(got) ? got : [got]).slice(0, MAX_DEFINITIONS)) {
           const link = 'targetUri' in loc;
           const path = pathOf(link ? loc.targetUri : loc.uri);
           if (!path) continue;
@@ -370,6 +386,7 @@ function registerProviders(session: Session): void {
             originSelectionRange: link && loc.originSelectionRange ? toRange(loc.originSelectionRange) : undefined,
           });
         }
+        dropOldPreviews();
         return out;
       },
     }));
@@ -449,7 +466,7 @@ function registerProviders(session: Session): void {
 // ── Sessions ────────────────────────────────────────────────────────────────
 
 const CAPABILITIES = {
-  workspace: { workspaceFolders: true, configuration: true, applyEdit: false, workspaceEdit: { documentChanges: true } },
+  workspace: { workspaceFolders: true, configuration: true, applyEdit: false, workspaceEdit: { documentChanges: true }, didChangeWatchedFiles: { dynamicRegistration: true, relativePatternSupport: true } },
   window: { workDoneProgress: true },
   general: { positionEncodings: ['utf-16'] },
   textDocument: {
@@ -490,7 +507,7 @@ function configuration(section: string | undefined): unknown {
 async function startSession(family: Family, root: string, name: string): Promise<void> {
   const session: Session = {
     family, root, name, state: 'starting', client: null, caps: {}, docs: new Map(), external: new Set(),
-    problems: new Map(), progress: new Map(), disposables: [], detail: '',
+    problems: new Map(), progress: new Map(), disposables: [], watching: new Map(), detail: '',
   };
   sessions.set(family.id, session);
   changed();
@@ -510,7 +527,7 @@ async function startSession(family: Family, root: string, name: string): Promise
           if (v?.kind === 'begin') session.progress.set(params.token, { title: v.title, message: v.message, percentage: v.percentage });
           else if (v?.kind === 'report') Object.assign(session.progress.get(params.token) ?? {}, v);
           else if (v?.kind === 'end') session.progress.delete(params.token);
-          changed();
+          changed(false);
         } else if (method === 'window/showMessage' && params.type === 1) {
           log.warn(`${name}:`, params.message);
         }
@@ -518,8 +535,24 @@ async function startSession(family: Family, root: string, name: string): Promise
       onRequest: (method, params) => {
         if (method === 'workspace/configuration') return params.items.map((i: { section?: string }) => configuration(i.section));
         if (method === 'workspace/workspaceFolders') return [{ uri: uriOf(root), name: root.split('/').pop() }];
-        if (method === 'window/workDoneProgress/create' || method === 'client/registerCapability' || method === 'client/unregisterCapability' || method === 'window/showMessageRequest' || method.endsWith('/refresh')) return null;
+        if (method === 'client/registerCapability') {
+          for (const r of params.registrations as { id: string; method: string; registerOptions?: { watchers?: FileWatcher[] } }[]) {
+            if (r.method === 'workspace/didChangeWatchedFiles') session.watching.set(r.id, fileMatcher(root, r.registerOptions?.watchers ?? [], pathOf));
+          }
+          return null;
+        }
+        if (method === 'client/unregisterCapability') {
+          // (The protocol spells it that way.)
+          for (const r of (params.unregisterations ?? []) as { id: string }[]) session.watching.delete(r.id);
+          return null;
+        }
+        if (method === 'window/workDoneProgress/create' || method === 'window/showMessageRequest' || method.endsWith('/refresh')) return null;
         return undefined;
+      },
+      onFiles: (changes) => {
+        if (!current() || session.state !== 'ready') return;
+        const wanted = changes.filter((c) => [...session.watching.values()].some((wants) => wants(c)));
+        if (wanted.length) client.notify('workspace/didChangeWatchedFiles', { changes: wanted.map((c) => ({ uri: uriOf(c.path), type: c.type })) });
       },
       onExit: (detail) => {
         log.warn(`${name} stopped:`, detail);
@@ -610,7 +643,8 @@ async function ensure(): Promise<void> {
         looking.delete(family.id);
       }
       changed();
-      if (localRoot() !== root) return;
+      // Another folder, or turned off, while looking: start over with that.
+      if (localRoot() !== root || !settingsStore.get().codeIntelligence) return ensure();
     }
     const name = installed.get(family.id);
     if (!name || sessions.has(family.id)) continue;

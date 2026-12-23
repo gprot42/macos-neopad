@@ -15,7 +15,8 @@ interface WindowState {
 
 function saveWindowState(state: WindowState): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const text = JSON.stringify(state);
+    if (localStorage.getItem(STORAGE_KEY) !== text) localStorage.setItem(STORAGE_KEY, text);
   } catch {
     // ignore
   }

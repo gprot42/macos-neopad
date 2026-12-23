@@ -173,7 +173,27 @@ export function shortcutFromEvent(e: KeyboardEvent): { shortcut: string } | { er
 export function currentShortcut(id: string): string {
   const custom = settingsStore.get().shortcuts[id];
   if (custom !== undefined) return custom;
-  return MENU_COMMANDS.find((c) => c.id === id)?.shortcut ?? '';
+  const fallback = canonical(MENU_COMMANDS.find((c) => c.id === id)?.shortcut ?? '');
+  if (!fallback) return '';
+  // A default that came with a newer version gives way to a shortcut the
+  // user had already given to something else.
+  const taken = Object.entries(settingsStore.get().shortcuts).some(
+    ([other, shortcut]) => other !== id && canonical(shortcut) === fallback && MENU_COMMANDS.some((c) => c.id === other),
+  );
+  return taken ? '' : MENU_COMMANDS.find((c) => c.id === id)!.shortcut;
+}
+
+/**
+ * Keys that programs in the terminal use themselves: function keys, and ⌃
+ * with a key. The menu would take them first, so they are off while the
+ * terminal has the keyboard, all but the one that closes the terminal.
+ */
+function belongsToTerminal(id: string, shortcut: string): boolean {
+  if (id === 'toggle_terminal') return false;
+  const parts = canonical(shortcut).split('+');
+  const has = (mod: string): boolean => parts.slice(0, -1).includes(mod);
+  if (has('Cmd')) return false;
+  return /^F\d+$/.test(parts[parts.length - 1]) || (has('Ctrl') && !has('Shift'));
 }
 
 /** What already uses `shortcut`, other than command `id`; null if it is free. */
@@ -195,6 +215,9 @@ export function setShortcut(id: string, shortcut: string | null): void {
 }
 
 let applied = '';
+/** What each menu item has now, to send only what differs. */
+const inMenu = new Map<string, string>();
+let terminalFocused = false;
 let appliedResult: Promise<string[]> = Promise.resolve([]);
 
 /**
@@ -204,13 +227,19 @@ let appliedResult: Promise<string[]> = Promise.resolve([]);
  */
 export function applyShortcuts(): Promise<string[]> {
   if (!isTauri()) return Promise.resolve([]);
-  const all: Record<string, string | null> = {};
-  for (const c of MENU_COMMANDS) all[c.id] = currentShortcut(c.id) || null;
+  const all: Record<string, string> = {};
+  for (const c of MENU_COMMANDS) {
+    const shortcut = currentShortcut(c.id);
+    all[c.id] = terminalFocused && belongsToTerminal(c.id, shortcut) ? '' : shortcut;
+  }
   const key = JSON.stringify(all);
   if (key === applied) return appliedResult;
   applied = key;
-  appliedResult = invoke<string[]>('set_menu_shortcuts', { shortcuts: all }).then(
+  const shortcuts = Object.fromEntries(Object.entries(all).filter(([id, shortcut]) => inMenu.get(id) !== shortcut));
+  for (const [id, shortcut] of Object.entries(shortcuts)) inMenu.set(id, shortcut);
+  appliedResult = invoke<string[]>('set_menu_shortcuts', { shortcuts }).then(
     (failed) => {
+      for (const id of failed) inMenu.delete(id);
       if (failed.length) log.warn('shortcuts: the menu refused', failed.join(', '));
       return failed;
     },
@@ -223,10 +252,20 @@ export function applyShortcuts(): Promise<string[]> {
 }
 
 export function initShortcuts(): void {
-  // Nothing to do at launch unless something was changed: the menu starts
-  // with the defaults.
-  if (Object.keys(settingsStore.get().shortcuts).length) void applyShortcuts();
-  else applied = JSON.stringify(Object.fromEntries(MENU_COMMANDS.map((c) => [c.id, c.shortcut || null])));
+  // Not always the defaults: the window may have been reloaded.
+  inMenu.clear();
+  void applyShortcuts();
+  const watchFocus = (): void => {
+    // Once the focus has settled on whatever is next.
+    setTimeout(() => {
+      const now = !!document.activeElement?.closest('#terminal-xterm');
+      if (now === terminalFocused) return;
+      terminalFocused = now;
+      void applyShortcuts();
+    }, 0);
+  };
+  document.addEventListener('focusin', watchFocus);
+  document.addEventListener('focusout', watchFocus);
   settingsStore.onChange(() => void applyShortcuts());
 }
 

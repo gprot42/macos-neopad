@@ -143,6 +143,7 @@ src/
   lsp/                       # Language servers (the processes are run by src-tauri/src/lsp.rs)
     client.ts                # JSON-RPC connection to one server
     lsp.ts                   # Sessions, document sync, editor features, commands, status
+    glob.ts                  # File patterns: which changes on disk a server wants to hear of (src-tauri/src/lsp_watch.rs)
     edits.ts                 # Applies a rename to open tabs and to files on disk
     results.ts               # Code view of the sidebar: problems and references
     trust.ts                 # Folders in which servers may run

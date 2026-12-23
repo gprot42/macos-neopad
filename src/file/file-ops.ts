@@ -14,10 +14,8 @@ import {
   setTabEncoding,
   setActive,
   closeAll,
-  getDirtyTabs,
   removeTab,
   getTabs,
-  getActiveId,
   type Tab,
 } from '../tabs/tab-store';
 import { setEditorModel, getEditor } from '../editor/editor-manager';
@@ -27,6 +25,7 @@ import { encryptText, decryptText, isEncryptedPayload, isNeoFile } from '../cryp
 import { promptPassword, promptNewPassword } from '../crypto/password-dialog';
 import { lockManager } from '../crypto/lock-manager';
 import { trackSave, confirmOverwrite } from './disk-watch';
+import { choose } from '../utils/dialogs';
 import { isRemotePath } from '../remote/paths';
 import { settingsStore } from '../settings/settings-store';
 import type * as monaco from 'monaco-editor';
@@ -748,6 +747,11 @@ export async function saveFile(target?: Tab, automatic = false): Promise<boolean
   const tab = target ?? getActiveTab();
   if (!tab) return false;
 
+  if (lockManager.isLocked(tab.id)) {
+    // The editor is empty while a tab is locked: saving would empty the file.
+    alert(`"${tab.title}" is locked. Unlock it before saving.`);
+    return false;
+  }
   if (tab.filePath) {
     const filePath = tab.filePath;
     if (!(await confirmOverwrite(tab))) return false;
@@ -953,44 +957,59 @@ export async function saveWithEncoding(tab: Tab, choice: EncodingChoice): Promis
   }
 }
 
-export async function closeTab(): Promise<void> {
-  const tab = getActiveTab();
-  if (!tab) return;
+/** One question at a time: ⌘W pressed twice must not ask twice. */
+let closing = false;
 
-  if (tab.isDirty) {
-    const shouldSave = confirm(`Save changes to "${tab.title}" before closing?`);
-    if (shouldSave) {
-      await saveFile();
+/**
+ * Before tabs close: have their changes saved, or the user's word that they
+ * can go. False if they should stay open, also when saving did not work.
+ */
+async function settleChanges(tabs: Tab[]): Promise<boolean> {
+  const dirty = tabs.filter((t) => t.isDirty);
+  if (!dirty.length) return true;
+  if (closing) return false;
+  closing = true;
+  try {
+    const answer = await choose({
+      title: dirty.length === 1 ? `Save changes to “${dirty[0].title}” before closing?` : `Save changes to ${dirty.length} files before closing?`,
+      message: 'If you don’t save, the changes are lost.',
+      buttons: [
+        { label: 'Cancel', value: 'cancel' },
+        { label: 'Don’t Save', value: 'discard', danger: true },
+        { label: 'Save', value: 'save', primary: true },
+      ],
+    });
+    if (answer === 'discard') return true;
+    if (answer !== 'save') return false;
+    for (const tab of dirty) {
+      if (!getTabs().includes(tab)) continue;
+      if (dirty.length > 1) {
+        // So that a question about a file has that file behind it.
+        setActive(tab.id);
+        setEditorModel(tab.model);
+      }
+      if (!(await saveFile(tab))) return false;
     }
+    return true;
+  } finally {
+    closing = false;
   }
+}
+
+/** Close a tab (the active one by default), asking about unsaved changes. */
+export async function closeTab(target?: Tab): Promise<void> {
+  const tab = target ?? getActiveTab();
+  if (!tab || !(await settleChanges([tab])) || !getTabs().includes(tab)) return;
 
   if (tab.filePath) pushRecentlyClosed(tab.filePath);
   docxTabs.delete(tab.id);
   lockManager.removeTab(tab.id);
   removeTab(tab.id);
-  const tabs = getTabs();
-  const activeId = getActiveId();
-  const active = tabs.find((t) => t.id === activeId) ?? null;
-  setEditorModel(active?.model ?? null);
+  setEditorModel(getActiveTab()?.model ?? null);
 }
 
 export async function closeAllFiles(): Promise<void> {
-  const dirty = getDirtyTabs();
-  if (dirty.length > 0) {
-    const shouldSave = confirm(`Save changes to ${dirty.length} file(s) before closing?`);
-    if (shouldSave) {
-      for (const tab of dirty) {
-        if (tab.filePath) {
-          if (!(await confirmOverwrite(tab))) continue;
-          if (isDocxTab(tab.id)) {
-            await saveMarkdownAsDocx(tab.filePath, tab.model.getValue());
-          } else {
-            await writeText(tab.filePath, tab.model.getValue(), tab.encoding, tab.bom);
-          }
-        }
-      }
-    }
-  }
+  if (!(await settleChanges(getTabs()))) return;
   // Remember every file-backed tab so the user can reopen them
   for (const t of getTabs()) {
     if (t.filePath) pushRecentlyClosed(t.filePath);
