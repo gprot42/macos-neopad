@@ -115,7 +115,8 @@ export async function applyFileEdits(files: FileEdits[], oldName?: string): Prom
     const tab = getTabs().find((t) => t.filePath === file.path);
     const name = file.path.split('/').pop();
     try {
-      if (tab) {
+      if (tab?.hex?.isDirty) throw new Error('It has unsaved changes in the hex view.');
+      if (tab && !tab.hex) {
         applyTextEdits(tab.model.getValue(), file.edits, oldName);
         inTabs.push({ file, id: tab.id });
       } else {

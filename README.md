@@ -19,6 +19,7 @@ The app is signed and notarized by Apple. It is built for Apple Silicon Macs.
 - Find and replace with regular expressions (⌘F / ⌘H)
 - Word wrap at 70, 72 or 80 columns, or a custom width
 - Text encodings: files that are not UTF-8 are detected, shown in the status bar and saved back the way they were found; reopen or save with a different encoding from the status bar
+- **Hex view** (⇧⌘H): the bytes of any file, whatever its size, beside their characters. Type over bytes, find text or bytes, go to an offset. Bytes are replaced, never added or removed. Files that are not text open this way by themselves
 - **Command Palette** (⇧⌘P): every command in one searchable list, with its shortcut
 
 ### Folders and projects

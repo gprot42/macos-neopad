@@ -1,11 +1,13 @@
 import * as monaco from 'monaco-editor';
 import { detectLanguage } from '../editor/languages';
 import { applyIndentationToModel } from '../editor/editor-manager';
+import type { HexDoc } from '../hex/hex-doc';
 
 export interface Tab {
   id: string;
   title: string;
   filePath: string | null;
+  /** 'hex' while the tab shows bytes. */
   language: string;
   isDirty: boolean;
   /** Encoding the file was read in and is saved back as (WHATWG name). */
@@ -15,6 +17,11 @@ export interface Tab {
   model: monaco.editor.ITextModel;
   viewState: monaco.editor.ICodeEditorViewState | null;
   highlights: import('../editor/text-highlight').HighlightEntry[];
+  /**
+   * Set while the tab shows the bytes of its file. The bytes are then what is
+   * edited and saved; the model is out of date, or empty, and must not be used.
+   */
+  hex: HexDoc | null;
 }
 
 type TabListener = () => void;
@@ -48,6 +55,7 @@ export function addTab(
   filePath: string | null = null,
   content: string = '',
   language?: string,
+  hex: HexDoc | null = null,
 ): Tab {
   const id = crypto.randomUUID();
   const lang = language ?? (filePath ? detectLanguage(filePath) : 'plaintext');
@@ -56,7 +64,7 @@ export function addTab(
   const model = monaco.editor.createModel(content, lang, uri);
   applyIndentationToModel(model);
 
-  const tab: Tab = { id, title, filePath, language: lang, isDirty: false, encoding: 'UTF-8', bom: false, model, viewState: null, highlights: [] };
+  const tab: Tab = { id, title, filePath, language: lang, isDirty: false, encoding: 'UTF-8', bom: false, model, viewState: null, highlights: [], hex };
   tabs.push(tab);
   activeId = id;
 
@@ -67,8 +75,33 @@ export function addTab(
     }
   });
 
+  if (hex) followHex(tab, hex);
   notify();
   return tab;
+}
+
+/** A tab with changed bytes is an unsaved one; back to how they were, it is not. */
+function followHex(tab: Tab, hex: HexDoc): void {
+  hex.follow(() => tab.filePath!);
+  tab.isDirty = hex.isDirty;
+  const stop = hex.onChange(() => {
+    if (tab.hex !== hex) stop();
+    else if (tab.isDirty !== hex.isDirty) {
+      tab.isDirty = hex.isDirty;
+      notify();
+    }
+  });
+}
+
+/** Show a tab's bytes, or its text again with null. */
+export function setTabHex(id: string, hex: HexDoc | null): void {
+  const tab = tabs.find((t) => t.id === id);
+  if (!tab) return;
+  tab.language = hex ? 'hex' : (tab.hex?.textLanguage ?? tab.language);
+  tab.hex = hex;
+  if (hex) followHex(tab, hex);
+  else monaco.editor.setModelLanguage(tab.model, tab.language);
+  notify();
 }
 
 export function removeTab(id: string): void {
@@ -131,7 +164,9 @@ export function updateTabInfo(
   if (tab) {
     tab.filePath = filePath;
     tab.title = filePath.split('/').pop()!;
-    if (language) {
+    if (language && tab.hex) {
+      if (language !== 'hex') tab.hex.textLanguage = language;
+    } else if (language) {
       tab.language = language;
       monaco.editor.setModelLanguage(tab.model, language);
     }
@@ -159,7 +194,7 @@ export function setTabEncoding(id: string, encoding: string, bom: boolean): void
 
 export function setTabLanguage(id: string, language: string): void {
   const tab = tabs.find((t) => t.id === id);
-  if (tab) {
+  if (tab && !tab.hex) {
     tab.language = language;
     monaco.editor.setModelLanguage(tab.model, language);
     notify();

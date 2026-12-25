@@ -46,7 +46,7 @@ let shown: { model: monaco.editor.ITextModel; ids: string[] } | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
 function eligible(tab: Tab | null): tab is Tab & { filePath: string } {
-  return !!tab?.filePath && !isNeoFile(tab.filePath) && !lockManager.isLocked(tab.id) && tab.model.getLineCount() <= MAX_LINES;
+  return !!tab?.filePath && !tab.hex && !isNeoFile(tab.filePath) && !lockManager.isLocked(tab.id) && tab.model.getLineCount() <= MAX_LINES;
 }
 
 /** Blame for the tab's text as it is now, from the last answer if still good. */

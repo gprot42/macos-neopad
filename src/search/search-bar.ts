@@ -1,6 +1,11 @@
-import { getFocusedEditor } from '../editor/split-view';
+import { getFocusedEditor, getFocusedTab } from '../editor/split-view';
+import { showHexFind } from '../hex/hex-view';
 
 export function triggerFind(): void {
+  if (getFocusedTab()?.hex) {
+    showHexFind();
+    return;
+  }
   const editor = getFocusedEditor();
   if (!editor) return;
   editor.getAction('actions.find')?.run();

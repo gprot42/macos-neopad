@@ -5,6 +5,7 @@ import { lockManager } from '../crypto/lock-manager';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { closeAll } from '../tabs/tab-store';
 import { log } from '../utils/logger';
+import { HexDoc, type SavedHex } from '../hex/hex-doc';
 import { settleEncryptedTabs, unsavedEncryptedTabs } from './quit-check';
 
 const STORAGE_KEY = 'neopad-session';
@@ -25,6 +26,8 @@ interface SavedTab {
   isEncrypted?: boolean;
   /** Content left out to save room: nothing unsaved, so reopen the file. */
   fromDisk?: boolean;
+  /** The tab shows bytes: which file version, and those not saved yet. */
+  hex?: SavedHex;
 }
 
 interface SavedSession {
@@ -35,6 +38,7 @@ interface SavedSession {
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 const watchedModels = new WeakSet<import('monaco-editor').editor.ITextModel>();
+const watchedBytes = new WeakSet<HexDoc>();
 
 /**
  * `slim` leaves out the text of tabs with nothing unsaved (it is in their
@@ -47,6 +51,10 @@ function serializeSession(slim = false): SavedSession {
 
   return {
     tabs: tabs.map((t) => {
+      if (t.hex) {
+        // `fromDisk` is for versions before the hex view: they open the file.
+        return { id: t.id, title: t.title, filePath: t.filePath, language: 'hex', content: '', isDirty: t.isDirty, fromDisk: true, hex: t.hex.save() };
+      }
       const encrypted = t.filePath ? isNeoFile(t.filePath) : false;
       // A locked tab's editor is empty; its file is what there is to show.
       const locked = lockManager.isLocked(t.id);
@@ -185,6 +193,11 @@ function restoreFrom(session: SavedSession): boolean {
     for (const saved of session.tabs) {
       // Only restore tabs that had content or a file path
       if (!saved.content && !saved.filePath) continue;
+      if (saved.hex && saved.filePath) {
+        addTab(saved.filePath, '', 'hex', HexDoc.restore(saved.filePath, saved.hex));
+        restoredCount++;
+        continue;
+      }
       if (saved.fromDisk && saved.filePath) {
         pendingReopens.push(saved.filePath);
         continue;
@@ -251,6 +264,10 @@ function restoreFrom(session: SavedSession): boolean {
 export function startSessionAutoSave(): void {
   const watchAllTabs = () => {
     for (const tab of getTabs()) {
+      if (tab.hex && !watchedBytes.has(tab.hex)) {
+        watchedBytes.add(tab.hex);
+        tab.hex.onChange(() => scheduleSave());
+      }
       if (watchedModels.has(tab.model)) continue;
       watchedModels.add(tab.model);
       tab.model.onDidChangeContent(() => scheduleSave());

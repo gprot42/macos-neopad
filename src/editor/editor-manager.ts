@@ -316,6 +316,13 @@ export function setEditorTheme(theme: string): void {
   monaco.editor.setTheme(resolveMonacoTheme(theme));
 }
 
+let presentHex: (tab: Tab | null) => void = () => {};
+
+/** `present` shows the bytes of a tab that has them, or hides that view. */
+export function setHexPresenter(present: (tab: Tab | null) => void): void {
+  presentHex = present;
+}
+
 export function setEditorModel(model: monaco.editor.ITextModel | null): void {
   if (!editor) return;
 
@@ -329,7 +336,11 @@ export function setEditorModel(model: monaco.editor.ITextModel | null): void {
     }
   }
 
+  // A tab that shows bytes has no text to edit: with no model, nothing can.
+  const shown = model && getTabByModelFn ? getTabByModelFn(model) : null;
+  if (shown?.hex) model = null;
   editor.setModel(model);
+  presentHex(shown);
 
   // Restore view state and highlights for the incoming tab
   if (model) {

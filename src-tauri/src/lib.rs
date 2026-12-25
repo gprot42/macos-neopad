@@ -8,6 +8,7 @@ use tauri_plugin_fs::FsExt;
 
 mod encoding;
 mod git;
+mod hex;
 mod lsp;
 mod lsp_watch;
 mod plugins;
@@ -318,6 +319,9 @@ pub fn run() {
             set_stay_on_top,
             encoding::read_text_file,
             encoding::write_text_file,
+            hex::hex_read,
+            hex::hex_save,
+            hex::hex_save_copy,
             append_log,
             pty::pty_spawn,
             pty::pty_write,
@@ -537,6 +541,9 @@ pub fn run() {
             let toggle_preview = MenuItemBuilder::with_id("toggle_preview", "Toggle Preview")
                 .accelerator("CmdOrCtrl+Shift+V")
                 .build(handle)?;
+            let toggle_hex = MenuItemBuilder::with_id("toggle_hex", "Toggle Hex View")
+                .accelerator("CmdOrCtrl+Shift+H")
+                .build(handle)?;
             let toggle_outline = MenuItemBuilder::with_id("toggle_outline", "Toggle Outline")
                 .accelerator("CmdOrCtrl+Shift+O")
                 .build(handle)?;
@@ -626,6 +633,7 @@ pub fn run() {
                 .item(&source_control)
                 .item(&toggle_preview)
                 .item(&toggle_outline)
+                .item(&toggle_hex)
                 .item(&split_editor)
                 .item(&show_changes)
                 .item(&file_history)
@@ -806,7 +814,7 @@ mod shortcut_tests {
             }
         }
         // The defaults, as the menu is built with them.
-        for text in ["CmdOrCtrl+Shift+P", "Ctrl+`", "CmdOrCtrl+\\", "CmdOrCtrl+,", "Cmd+Ctrl+T", "CmdOrCtrl+Alt+Shift+O", "F12", "Shift+F12", "F2", "Ctrl+-", "CmdOrCtrl+Shift+M"] {
+        for text in ["CmdOrCtrl+Shift+P", "Ctrl+`", "CmdOrCtrl+\\", "CmdOrCtrl+,", "Cmd+Ctrl+T", "CmdOrCtrl+Alt+Shift+O", "F12", "Shift+F12", "F2", "Ctrl+-", "CmdOrCtrl+Shift+M", "CmdOrCtrl+Shift+H"] {
             assert!(text.parse::<muda::accelerator::Accelerator>().is_ok(), "{text}");
         }
         assert!("F5".parse::<muda::accelerator::Accelerator>().is_ok());

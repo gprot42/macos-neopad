@@ -44,6 +44,7 @@ export const MENU_COMMANDS: MenuCommand[] = [
   { id: 'command_palette', title: 'View: Command Palette…', shortcut: 'CmdOrCtrl+Shift+P' },
   { id: 'toggle_files', title: 'View: Toggle Files Sidebar', shortcut: 'CmdOrCtrl+Shift+B' },
   { id: 'toggle_preview', title: 'View: Toggle Preview', shortcut: 'CmdOrCtrl+Shift+V' },
+  { id: 'toggle_hex', title: 'View: Toggle Hex View', shortcut: 'CmdOrCtrl+Shift+H' },
   { id: 'toggle_outline', title: 'View: Toggle Outline', shortcut: 'CmdOrCtrl+Shift+O' },
   { id: 'toggle_terminal', title: 'View: Toggle Terminal', shortcut: 'Ctrl+`' },
   { id: 'split_editor', title: 'View: Split Editor', shortcut: 'CmdOrCtrl+\\' },

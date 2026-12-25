@@ -25,6 +25,10 @@ export async function showChanges(tab: Tab | null): Promise<void> {
     alert('This tab has not been saved to a file, so there is nothing to compare it with.');
     return;
   }
+  if (tab.hex) {
+    alert('Changes are compared as text. Show this tab as text first.');
+    return;
+  }
   let committed: string | null;
   try {
     committed = await headText(tab);

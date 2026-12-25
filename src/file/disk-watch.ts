@@ -86,7 +86,7 @@ function sameText(a: string, b: string): boolean {
 }
 
 /** Replace a tab's content with what is on disk, as one undoable edit. */
-function applyDiskText(tab: Tab, text: string): void {
+export function applyDiskText(tab: Tab, text: string): void {
   const model = tab.model;
   // Every editor showing this file (main pane, split pane) keeps its place.
   const views = monaco.editor
@@ -117,13 +117,21 @@ async function reconcile(tab: Tab, w: Watch, gen: number, stat: DiskStat | null)
     w.stat = null;
     w.conflict = 'deleted';
     log.info('disk-watch: file gone:', w.path);
-    // Nothing on disk backs this tab any more, so closing it should offer to save.
-    markDirty(tab.id);
+    // Nothing on disk backs this tab any more, so closing it should offer to
+    // save. Bytes were never all read, so those cannot be written back.
+    if (!tab.hex) markDirty(tab.id);
     return;
   }
 
   w.missing = 0;
   if (w.stat && w.stat.mtimeMs === stat.mtimeMs && w.stat.size === stat.size) return;
+  if (tab.hex) {
+    w.stat = stat;
+    const known = tab.hex.isFrom(stat);
+    w.conflict = !known && tab.hex.isDirty ? 'changed' : null;
+    if (!known && !tab.hex.isDirty) tab.hex.rebase(stat);
+    return;
+  }
   const first = w.stat === undefined;
 
   let text: string;
@@ -243,13 +251,23 @@ export async function confirmOverwrite(tab: Tab): Promise<boolean> {
   await check([tab]);
   if (watches.get(tab.id)?.conflict !== 'changed') return true;
   return confirm(
-    `"${tab.title}" has changed on disk since you started editing it.\n\nOverwrite it with your version?`,
+    tab.hex
+      ? `"${tab.title}" has changed on disk since you started editing it.\n\nWrite the bytes you changed into the new version?`
+      : `"${tab.title}" has changed on disk since you started editing it.\n\nOverwrite it with your version?`,
   );
 }
 
 async function reloadFromDisk(tab: Tab): Promise<void> {
   const w = watches.get(tab.id);
   if (!w || !reader) return;
+  if (tab.hex) {
+    w.conflict = null;
+    tab.hex.discard();
+    if (w.stat) tab.hex.rebase(w.stat);
+    renderBanner();
+    getEditor()?.focus();
+    return;
+  }
   try {
     const text = await reader(tab);
     if (watches.get(tab.id) !== w) return;
@@ -288,6 +306,8 @@ function renderBanner(): void {
     banner.appendChild(btn);
   };
   const dismiss = (): void => {
+    // Changed bytes then belong to the file as it is now.
+    if (w.conflict === 'changed' && w.stat) tab.hex?.rebase(w.stat);
     w.conflict = null;
     renderBanner();
     getEditor()?.focus();
@@ -299,7 +319,7 @@ function renderBanner(): void {
     button('Reload from Disk', () => void reloadFromDisk(tab), true);
     button('Keep My Edits', dismiss);
   } else {
-    text.textContent = `"${tab.title}" was deleted or moved on disk. Save to write it back.`;
+    text.textContent = `"${tab.title}" was deleted or moved on disk.${tab.hex ? '' : ' Save to write it back.'}`;
     button('Dismiss', dismiss);
   }
 }

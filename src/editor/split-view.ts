@@ -72,6 +72,10 @@ function ensureEditor(): monaco.editor.IStandaloneCodeEditor {
 /** Show a tab (the active one by default) in the split pane, opening it if needed. */
 export function openToSide(tab: Tab | null = getActiveTab()): void {
   if (!tab || lockManager.isLocked(tab.id)) return;
+  if (tab.hex) {
+    alert('The second pane shows text only. Show this tab as text first.');
+    return;
+  }
   const editor = ensureEditor();
   const wasOpen = isSplitOpen();
   sideTabId = tab.id;
@@ -124,7 +128,7 @@ export function syncSplit(): void {
   }
   if (!isSplitOpen()) return;
   const tab = getSideTab();
-  if (!tab || lockManager.isLocked(tab.id)) {
+  if (!tab || tab.hex || lockManager.isLocked(tab.id)) {
     closeSplit();
     return;
   }
@@ -141,7 +145,7 @@ function showTabMenu(anchor: HTMLElement): void {
   menu.style.top = `${rect.bottom + 2}px`;
 
   for (const tab of getTabs()) {
-    if (lockManager.isLocked(tab.id)) continue;
+    if (tab.hex || lockManager.isLocked(tab.id)) continue;
     const item = document.createElement('div');
     item.className = `tab-context-item${tab.id === sideTabId ? ' current' : ''}`;
     item.textContent = tab.title;
@@ -222,8 +226,8 @@ export function initSplitView(changed: () => void): void {
   // Clicking in a pane selects it even where no focus event follows (the
   // pane header, or a window that is not frontmost).
   paneEl.addEventListener('mousedown', () => setSideFocused(true), true);
-  document
-    .getElementById('editor-container')!
-    .addEventListener('mousedown', () => setSideFocused(false), true);
+  for (const id of ['editor-container', 'hex-view']) {
+    document.getElementById(id)!.addEventListener('mousedown', () => setSideFocused(false), true);
+  }
   onTabsChange(syncSplit);
 }

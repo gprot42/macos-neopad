@@ -1,9 +1,13 @@
 # NeoPad Version
 
 ## Current Version
-0.0.10
+0.0.11
 
 ## Changelog
+
+#### 0.0.11 (2026-12-25)
+- **Hex view** for any file (View → Toggle Hex View, ⇧⌘H, or right-click a tab or a file in the tree): its bytes beside their characters, for files of any size, also over SSH. Type over bytes in hex or as text, with undo, copy, paste, Find for text or bytes, and Go to Offset (⌃G). Saving on this Mac writes only the bytes you changed. The length of the file stays the same
+- Files that are not text, such as pictures and apps, now open in the hex view instead of being refused
 
 #### 0.0.10 (2026-12-23)
 - **Encrypted files**: quitting, or restarting for an update, now asks about unsaved changes in encrypted files and locked tabs; they were lost without a word. Saving a locked tab no longer empties its file, Close All no longer writes encrypted files as plain text, and locking or unlocking a tab no longer marks it as changed

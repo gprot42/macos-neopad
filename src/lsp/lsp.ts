@@ -275,7 +275,7 @@ function dropOldPreviews(): void {
 }
 
 async function modelFor(path: string): Promise<monaco.editor.ITextModel | null> {
-  const tab = getTabs().find((t) => t.filePath === path);
+  const tab = getTabs().find((t) => t.filePath === path && !t.hex);
   if (tab) return tab.model;
   const uri = monaco.Uri.file(path);
   let text: string;
@@ -777,7 +777,7 @@ export async function findReferences(): Promise<void> {
     }
     const files = await Promise.all(
       [...byPath].slice(0, 500).map(async ([path, ranges]): Promise<ResultFile> => {
-        const open = getTabs().find((t) => t.filePath === path);
+        const open = getTabs().find((t) => t.filePath === path && !t.hex);
         const text = open ? open.model.getValue() : await readText(path).then((r) => r.text, () => '');
         const lines = text.split(/\r\n|\n|\r/);
         const rows = ranges
@@ -850,7 +850,7 @@ export async function renameSymbol(): Promise<void> {
     }
     const outside = files.find((f) => !inside(session.root, f.path));
     if (outside) throw new Error(`It would also change a file outside this folder (${outside.path}).`);
-    const closed = files.filter((f) => !getTabs().some((t) => t.filePath === f.path)).length;
+    const closed = files.filter((f) => !getTabs().some((t) => t.filePath === f.path && !t.hex)).length;
     const places = files.reduce((n, f) => n + f.edits.length, 0);
     if (
       files.length > 1 &&

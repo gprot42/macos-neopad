@@ -125,6 +125,10 @@ src/
     encoding.ts              # Encoding list; read/write text in a given encoding (via Rust)
     encoding-picker.ts       # Status bar menu: Reopen / Save with Encoding
     window-state.ts          # Save/restore window position on quit/launch
+  hex/                       # Hex view: a tab shows its file's bytes instead of its text
+    hex-doc.ts               # Bytes read in pages, unsaved changes, undo, search
+    hex-view.ts              # The pane: drawing the rows on screen, keyboard, mouse, find
+    hex-ops.ts               # Open as hex, switch between hex and text, save
   remote/
     paths.ts                 # ssh:// path helpers
     remote.ts                # Open Remote Folder dialog, connecting and sign-in
@@ -176,6 +180,7 @@ src-tauri/
   src/lib.rs                 # Rust entry point, Tauri commands, native menu
   src/plugins.rs             # Plugins folder: list, confined reads, .vsix install, Open VSX download
   src/encoding.rs            # Encoding detection, decode and encode for text files
+  src/hex.rs                 # Hex view: read part of a file, write changed bytes in place
   src/project.rs             # Folder support: directory listing, .gitignore-aware file list and search, create/rename/delete
   src/git.rs                 # Read-only Git: status, branch, a file at the last commit (local and over SSH)
   src/remote.rs              # Files on other machines over SSH (ssh:// paths), via the system ssh
@@ -270,6 +275,19 @@ The bundle identifier is `com.neopad.editor`.
 > /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
 >   -u "/path/to/old/NeoPad.app"
 > ```
+
+---
+
+## Hex View
+
+A file has one tab. While `tab.hex` is set, the tab shows bytes: the `HexDoc` is what is edited and saved, and
+`tab.model` is out of date or empty. Code that reads or writes `tab.model` must leave such tabs alone. Two things
+do most of that: `tab.language` is `'hex'`, so nothing meant for a language applies, and `setEditorModel` gives the
+text editor no model. Unsaved changes are settled before a tab switches between text and bytes.
+
+Bytes are replaced, never inserted or removed. Every read and write names the version of the file (size and
+modification time) it is about, and Rust refuses if the file is another one by now. Over SSH, saving sends the
+whole file, so there files over 32 MB are read-only.
 
 ---
 

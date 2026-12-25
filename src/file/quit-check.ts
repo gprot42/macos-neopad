@@ -16,7 +16,7 @@ const discarded = new Map<string, number>();
 
 export function unsavedEncryptedTabs(): Tab[] {
   return getTabs().filter(
-    (t) => t.isDirty && ((!!t.filePath && isNeoFile(t.filePath)) || lockManager.isLocked(t.id)) && discarded.get(t.id) !== t.model.getAlternativeVersionId(),
+    (t) => t.isDirty && !t.hex && ((!!t.filePath && isNeoFile(t.filePath)) || lockManager.isLocked(t.id)) && discarded.get(t.id) !== t.model.getAlternativeVersionId(),
   );
 }
 

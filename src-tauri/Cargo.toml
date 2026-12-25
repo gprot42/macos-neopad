@@ -1,6 +1,6 @@
 [package]
 name = "neopad"
-version = "0.0.10"
+version = "0.0.11"
 description = "NeoPad - Tabbed text editor"
 authors = ["you"]
 license = ""

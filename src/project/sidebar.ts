@@ -11,6 +11,7 @@ import {
   setProjectRoot,
 } from './project';
 import { isRemotePath, joinPath, parentDir, pathOnHost, remoteHostLabel } from '../remote/paths';
+import { openAsHex } from '../hex/hex-ops';
 import { trackSave } from '../file/disk-watch';
 import { isDocxTab } from '../file/file-ops';
 import { isNeoFile } from '../crypto/crypto-manager';
@@ -437,6 +438,7 @@ function entryMenu(root: string, entry: DirEntry): (MenuItem | null)[] {
     { label: 'Rename…', onClick: () => void renameEntry(entry) },
     { label: 'Copy Path', onClick: () => void navigator.clipboard.writeText(pathOnHost(entry.path)) },
   ];
+  if (!entry.isDir) items.push({ label: 'Open as Hex', onClick: () => void openAsHex(entry.path) });
   if (!isRemotePath(entry.path)) {
     items.push({
       label: 'Reveal in Finder',

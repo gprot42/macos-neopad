@@ -32,6 +32,8 @@ import { findReferences, goBack, goToDefinition, initLsp, lspStatus, renameSymbo
 import { problemCounts } from './lsp/results';
 import { checkForUpdates, initUpdates } from './update/update';
 import { getProjectRoot } from './project/project';
+import { hexStatus, initHexView, syncHexView } from './hex/hex-view';
+import { toggleHex } from './hex/hex-ops';
 import { triggerFind, triggerReplace } from './search/search-bar';
 import { getAvailableLanguages } from './editor/languages';
 import { initPreview, togglePreview, showPreviewIfMarkdown, isPreviewVisible, getPreviewHTMLForExport } from './markdown/preview';
@@ -65,6 +67,10 @@ import { openPlugins } from './plugins/plugins-panel';
 function printCurrentFile(): void {
   const tab = getActiveTab();
   if (!tab) return;
+  if (tab.hex) {
+    alert('Bytes cannot be printed. Show this tab as text first.');
+    return;
+  }
 
   let bodyContent: string;
 
@@ -184,6 +190,9 @@ initTabLookup(
   () => getActiveTab(),
   (model) => getTabs().find((t) => t.model === model) ?? null,
 );
+
+// Bytes of a file in place of its text; before any tab is shown
+initHexView(() => updateStatusBar(), () => void toggleHex());
 
 // Init floating highlight toolbar
 initHighlightToolbar(editor, () => getActiveTab());
@@ -328,6 +337,15 @@ function updateStatusBar(): void {
     return;
   }
 
+  const branch = getBranch() && inOpenFolder(tab.filePath);
+  if (tab.hex) {
+    const parts = [...hexStatus(), ...(isRemotePath(tab.filePath) ? [`SSH: ${remoteHostLabel(tab.filePath)}`] : []), ...(branch ? [`⎇ ${getBranch()}`] : [])];
+    statusBar.innerHTML = `${parts.map((p) => `<span class="status-item">${escapeHtml(p)}</span>`).join('')}
+      <div class="status-right"><span class="status-item status-preview-btn" id="status-hex" title="Go back to the text editor (⇧⌘H)">Hex</span></div>`;
+    document.getElementById('status-hex')?.addEventListener('click', () => void toggleHex(tab));
+    return;
+  }
+
   const pos = (getFocusedEditor() ?? editor).getPosition();
   const line = pos?.lineNumber ?? 1;
   const col = pos?.column ?? 1;
@@ -359,7 +377,7 @@ function updateStatusBar(): void {
       ? `<span class="status-item encoding-picker" id="encoding-picker">${encodingLabel(tab.encoding, tab.bom)}</span>`
       : ''}
     ${mdParts}
-    ${getBranch() && inOpenFolder(tab.filePath)
+    ${branch
       ? `<span class="status-item status-branch" id="status-branch" title="Git branch of the open folder. Click to compare this file with the last commit (⌥⌘D)">⎇ ${escapeHtml(getBranch()!)}${getSyncState().ahead ? ` ↑${getSyncState().ahead}` : ''}${getSyncState().behind ? ` ↓${getSyncState().behind}` : ''}</span>`
       : ''}
     <div class="status-right">
@@ -418,7 +436,7 @@ function toggleLanguageDropdown(): void {
   }
 
   const tab = getFocusedTab();
-  if (!tab) return;
+  if (!tab || tab.hex) return;
 
   dropdown = document.createElement('div');
   dropdown.className = 'lang-dropdown';
@@ -586,6 +604,9 @@ function showAboutDialog(version: string) {
       togglePreview();
       updateStatusBar();
       break;
+    case 'toggle_hex':
+      void toggleHex(getFocusedTab());
+      break;
     case 'toggle_outline':
       toggleOutline();
       updateStatusBar();
@@ -719,6 +740,7 @@ function syncLockOverlay(): void {
   }
   // A locked tab's text is cleared, so it must not stay editable in the split.
   syncSplit();
+  if (tab?.hex) syncHexView();
 }
 
 /** Lock all currently unlocked encrypted tabs (called by auto-lock timer). */

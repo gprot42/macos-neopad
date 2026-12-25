@@ -9,6 +9,7 @@ import { setEditorModel, getEditor } from '../editor/editor-manager';
 import { openToSide } from '../editor/split-view';
 import { openSettings } from '../settings/settings-panel';
 import { closeTab } from '../file/file-ops';
+import { toggleHex } from '../hex/hex-ops';
 
 let dragState: {
   tabId: string;
@@ -93,14 +94,17 @@ export function renderTabBar(): void {
         menu.appendChild(sep);
       };
 
-      if (isLocked) {
+      if (tab.hex) {
+        // Bytes are locked, or shown beside, only as text.
+      } else if (isLocked) {
         addItem('Unlock Tab...', () => (window as any).__unlockTabById?.(tab.id));
       } else {
         addItem('Lock Tab...', () => (window as any).__lockTabById?.(tab.id));
       }
 
       if (!isLocked) {
-        addItem('Open to the Side', () => openToSide(tab));
+        if (!tab.hex) addItem('Open to the Side', () => openToSide(tab));
+        if (tab.filePath) addItem(tab.hex ? 'Show as Text' : 'Show as Hex', () => void toggleHex(tab));
       }
 
       addSeparator();

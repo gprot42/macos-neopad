@@ -12,7 +12,7 @@ import { log } from '../utils/logger';
  *
  * Only tabs that already have a file are saved; a new, untitled tab is
  * never given a name behind your back (its text is still kept between
- * launches). Encrypted files, Word documents and files that changed on disk
+ * launches). Tabs showing bytes, encrypted files, Word documents and files that changed on disk
  * underneath your edits are left for you to save.
  */
 
@@ -34,6 +34,7 @@ function canSave(tab: Tab): boolean {
     tab.isDirty &&
     !failed.has(tab.id) &&
     !saving.has(tab.id) &&
+    !tab.hex &&
     !isNeoFile(tab.filePath) &&
     !isDocxTab(tab.id) &&
     !lockManager.isLocked(tab.id) &&

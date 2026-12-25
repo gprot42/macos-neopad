@@ -30,7 +30,7 @@ fn detect(bytes: &[u8]) -> Result<&'static Encoding, String> {
     }
     // Not UTF-8 and full of NULs: an image, archive or other binary.
     if bytes.iter().take(8192).any(|&b| b == 0) {
-        return Err("it looks like a binary file, not text".to_string());
+        return Err(NOT_TEXT.to_string());
     }
     let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
     detector.feed(bytes, true);
@@ -105,9 +105,35 @@ fn encode(text: &str, label: &str, bom: bool) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+const NOT_TEXT: &str = "it looks like a binary file, not text";
+/// Above this, a file with a NUL near its start is not taken for text, even
+/// if all of it might turn out to be valid UTF-8.
+const LARGE: u64 = 64 * 1024 * 1024;
+
+/// Whether the start of a file already shows that it is not text, so that a
+/// disk image or a film is not read as a whole to find that out.
+fn starts_binary(start: &[u8], size: u64) -> bool {
+    if Encoding::for_bom(start).is_some() || !start.contains(&0) {
+        return false;
+    }
+    // A character may be cut in two at the end; that is not an error.
+    size > LARGE || std::str::from_utf8(start).is_err_and(|e| e.error_len().is_some())
+}
+
+fn is_binary(path: &str) -> bool {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let size = file.metadata().map_or(0, |m| m.len());
+    let mut start = Vec::new();
+    file.take(8192).read_to_end(&mut start).is_ok() && starts_binary(&start, size)
+}
+
 /// Read a text file, detecting its encoding unless one is given.
 #[tauri::command]
 pub async fn read_text_file(path: String, encoding: Option<String>) -> Result<DecodedText, String> {
+    if encoding.is_none() && !crate::remote::is_remote(&path) && is_binary(&path) {
+        return Err(NOT_TEXT.to_string());
+    }
     let bytes = crate::remote::read_any(path).await?;
     decode(&bytes, encoding.as_deref())
 }
@@ -145,6 +171,16 @@ mod tests {
         let d = decode(latin1, None).unwrap();
         assert_eq!(d.text, "Les élèves ont été reçus à l'école.");
         assert_eq!((d.encoding.as_str(), d.lossy), ("windows-1252", false));
+    }
+
+    #[test]
+    fn knows_binary_from_its_start() {
+        assert!(starts_binary(b"\x89PNG\r\n\0\0", 100));
+        assert!(!starts_binary(b"plain text", LARGE + 1));
+        assert!(!starts_binary(b"text\0with a NUL", 100));
+        assert!(!starts_binary(b"a\0\xc3", 100), "cut inside a character");
+        assert!(starts_binary(&[0; 100], LARGE + 1));
+        assert!(!starts_binary(b"\xff\xfea\0b\0", LARGE + 1), "UTF-16");
     }
 
     #[test]

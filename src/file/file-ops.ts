@@ -1,6 +1,6 @@
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { readFile, readTextFile, writeFile } from '@tauri-apps/plugin-fs';
-import { readText, writeText, type EncodingChoice } from './encoding';
+import { readText, writeText, type DecodedText, type EncodingChoice } from './encoding';
 import { invoke } from '@tauri-apps/api/core';
 import mammoth from 'mammoth';
 import { log } from '../utils/logger';
@@ -26,6 +26,7 @@ import { promptPassword, promptNewPassword } from '../crypto/password-dialog';
 import { lockManager } from '../crypto/lock-manager';
 import { trackSave, confirmOverwrite } from './disk-watch';
 import { choose } from '../utils/dialogs';
+import { openAsHex, saveHex, saveHexAs } from '../hex/hex-ops';
 import { isRemotePath } from '../remote/paths';
 import { settingsStore } from '../settings/settings-store';
 import type * as monaco from 'monaco-editor';
@@ -94,11 +95,11 @@ async function saveNeoFile(filePath: string, content: string, existingPassword?:
   return password;
 }
 
-function isDocxFile(path: string): boolean {
+export function isDocxFile(path: string): boolean {
   return path.toLowerCase().endsWith('.docx');
 }
 
-function isDocFile(path: string): boolean {
+export function isDocFile(path: string): boolean {
   return path.toLowerCase().endsWith('.doc');
 }
 
@@ -552,6 +553,19 @@ function focusIfOpen(filePath: string): boolean {
   return true;
 }
 
+/** Read a file as text. One that is not text is opened as bytes: null. */
+async function readTextOrShowHex(filePath: string): Promise<DecodedText | null> {
+  try {
+    return await readText(filePath);
+  } catch (err) {
+    // As src-tauri/src/encoding.rs puts it.
+    if (!String(err).includes('looks like a binary file')) throw err;
+    log.info('not text, showing bytes:', filePath);
+    await openAsHex(filePath);
+    return null;
+  }
+}
+
 /** Open a file directly by path (used by macOS file association / Send To).
  *  Uses Rust-side file reading to bypass FS scope restrictions. */
 export async function openFileByPath(filePath: string): Promise<void> {
@@ -618,7 +632,8 @@ export async function openFileByPath(filePath: string): Promise<void> {
       log.info('openFileByPath complete for:', filePath);
     } else {
       // Read text via Rust command (bypasses FS scope), detecting the encoding
-      const decoded = await readText(filePath);
+      const decoded = await readTextOrShowHex(filePath);
+      if (!decoded) return;
       content = decoded.text;
       log.info('read_text_file returned', content.length, 'chars as', decoded.encoding, decoded.lossy ? '(lossy)' : '');
 
@@ -684,7 +699,8 @@ export async function openFile(): Promise<void> {
         content = await readDocAsMarkdown(filePath);
         lang = 'markdown';
       } else {
-        const decoded = await readText(filePath);
+        const decoded = await readTextOrShowHex(filePath);
+        if (!decoded) continue;
         content = decoded.text;
         encoding = decoded;
       }
@@ -755,6 +771,7 @@ export async function saveFile(target?: Tab, automatic = false): Promise<boolean
   if (tab.filePath) {
     const filePath = tab.filePath;
     if (!(await confirmOverwrite(tab))) return false;
+    if (tab.hex) return saveHex(tab);
     try {
       await trackSave(tab, async () => {
         if (isNeoFile(filePath)) {
@@ -844,6 +861,8 @@ function showFormatPicker(): Promise<{ name: string; ext: string } | null> {
 export async function saveFileAs(target?: Tab): Promise<boolean> {
   const tab = target ?? getActiveTab();
   if (!tab) return false;
+
+  if (tab.hex) return saveHexAs(tab);
 
   const format = await showFormatPicker();
   if (!format) return false;

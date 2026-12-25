@@ -362,6 +362,15 @@ cat < "$f""#;
         self.run(SCRIPT, &[&self.path, &MAX_FILE_BYTES.to_string()], None)
     }
 
+    /// Part of the file at `self.path`; less if the file ends before that.
+    pub fn read_range(&self, offset: u64, len: u64) -> Result<Vec<u8>, RemoteError> {
+        const SCRIPT: &str = r#"f=$1
+[ -f "$f" ] || { echo "No such file: $f" >&2; exit 2; }
+[ -r "$f" ] || { echo "Cannot read $f: permission denied" >&2; exit 2; }
+tail -c "+$2" < "$f" | head -c "$3""#;
+        self.run(SCRIPT, &[&self.path, &offset.saturating_add(1).to_string(), &len.to_string()], None)
+    }
+
     /// Replace the file at `self.path` with `data`.
     ///
     /// The upload goes to a temporary file next to the target and is checked

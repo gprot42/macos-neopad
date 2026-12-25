@@ -35,7 +35,7 @@ interface Tracked {
 const tracked = new Map<string, Tracked>();
 
 function eligible(tab: Tab): boolean {
-  return !!tab.filePath && !isNeoFile(tab.filePath) && !lockManager.isLocked(tab.id);
+  return !!tab.filePath && !tab.hex && !isNeoFile(tab.filePath) && !lockManager.isLocked(tab.id);
 }
 
 /** The committed text of a tab's file, or null. Used by the diff view too. */
